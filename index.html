@@ -2940,9 +2940,10 @@ function boot() {
     medium: { scale: 0.78, shadow: 1024, bloom: true },
     low:    { scale: 0.58, shadow: 768,  bloom: false }
   };
-  let qKey = 'high';
-  try { qKey = params.get('q') || localStorage.getItem('duneQ') || 'high'; } catch (e) { qKey = params.get('q') || 'high'; }
-  if (!PRESETS[qKey]) qKey = 'high';
+  // MEDIUM is the first-visit default: FULL is the look ceiling, not the safe setting.
+  let qKey = 'medium';
+  try { qKey = params.get('q') || localStorage.getItem('duneQ') || 'medium'; } catch (e) { qKey = params.get('q') || 'medium'; }
+  if (!PRESETS[qKey]) qKey = 'medium';
   window.__QUALITY = PRESETS[qKey];
   window.__QUALITY_NAME = qKey;
 
