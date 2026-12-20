@@ -50,6 +50,11 @@
   #overlay h2 { font-size: 13px; font-weight: 600; letter-spacing: 3px; opacity: 0.6; text-transform: uppercase; margin-top: -6px; }
   #overlay .cta { margin-top: 10px; padding: 14px 30px; border-radius: 40px; background: linear-gradient(180deg, #ff9147, #e04a22);
     font-weight: 800; letter-spacing: 2px; font-size: 14px; box-shadow: 0 10px 34px rgba(230, 80, 40, 0.45); }
+  #overlay .qsel { display: flex; align-items: center; gap: 7px; margin-top: 16px; font-size: 10px; letter-spacing: 2px; opacity: 0.75; }
+  #overlay .qsel span { margin-right: 3px; }
+  #overlay .qsel button { font: inherit; letter-spacing: 1.5px; padding: 7px 13px; border-radius: 20px; cursor: pointer;
+    color: #ffd9bb; background: rgba(255, 255, 255, 0.07); border: 1px solid rgba(255, 190, 140, 0.35); }
+  #overlay .qsel button.on { background: linear-gradient(180deg, #ff9147, #e04a22); color: #1b0f0a; border-color: transparent; font-weight: 800; }
   #overlay .hint { font-size: 12px; opacity: 0.55; line-height: 1.7; max-width: 340px; }
   #overlay .hint b { color: #ffc48a; }
   #finish { display: none; flex-direction: column; gap: 6px; align-items: center; }
@@ -94,6 +99,12 @@
     <h1>Dune Runner</h1>
     <h2>code-only kart demo</h2>
     <div class="cta" id="startBtn">TAP TO RACE</div>
+    <div class="qsel" id="qsel">
+      <span>QUALITY</span>
+      <button data-q="high">FULL</button>
+      <button data-q="medium">MEDIUM</button>
+      <button data-q="low">LOW</button>
+    </div>
     <div class="hint" style="margin-top:18px">
       <b>Touch:</b> ◀ ▶ steer · GAS · DRIFT charges a boost · BRK to slow<br>
       <b>Keyboard:</b> arrows / WASD · SPACE drift · M mute · R restart
@@ -1318,22 +1329,19 @@ float shadowFactor(){
   if (p.x < 0.004 || p.x > 0.996 || p.y < 0.004 || p.y > 0.996 || p.z > 1.0) return 1.0;
   float bias = 0.0022;
   // rotated 4x4 poisson kernel, widened with distance for softer edges
-  const vec2 k[16] = vec2[16](
+  const vec2 k[9] = vec2[9](
     vec2(-0.94201624,-0.39906216), vec2(0.94558609,-0.76890725),
     vec2(-0.09418410,-0.92938870), vec2(0.34495938,0.29387760),
     vec2(-0.91588581,0.45771432), vec2(-0.81544232,-0.87912464),
     vec2(-0.38277543,0.27676845), vec2(0.97484398,0.75648379),
-    vec2(0.44323325,-0.97511554), vec2(0.53742981,-0.47373420),
-    vec2(-0.26496911,-0.41893023), vec2(0.79197514,0.19090188),
-    vec2(-0.24188840,0.99706507), vec2(-0.81409955,0.91437590),
-    vec2(0.19984126,0.78641367), vec2(0.14383161,-0.14100790)
+    vec2(0.44323325,-0.97511554)
   );
-  float radius = uShadowTexel * 1.6;
-  float s = 0.0;
-  for (int i = 0; i < 16; i++) {
+  float radius = uShadowTexel * 1.9;
+  float s = texture(uShadow, vec3(p.xy, p.z - bias));
+  for (int i = 0; i < 9; i++) {
     s += texture(uShadow, vec3(p.xy + k[i] * radius, p.z - bias));
   }
-  return s / 16.0;
+  return s / 10.0;
 }
 
 void main(){
@@ -1364,7 +1372,9 @@ void main(){
 
   if (uReflect > 0.001) {
     vec3 R = reflect(-V, N);
-    vec3 env = skyColor(R, uSunDir, uSunCol, uTime, 0.0);
+    float ry = clamp(R.y, -1.0, 1.0);
+    vec3 env = mix(vec3(0.98, 0.63, 0.38), vec3(0.20, 0.34, 0.62), smoothstep(-0.04, 0.55, ry));
+    env += uSunCol * pow(max(dot(R, L), 0.0), 26.0) * 0.7;
     float fres = pow(1.0 - max(dot(N0, V), 0.0), 3.5);
     col += env * uReflect * (0.25 + 0.9 * fres);
   }
@@ -1642,7 +1652,7 @@ class Engine {
     gl.bindVertexArray(null);
 
     // shadow map
-    this.shadowSize = 1536;
+    this.shadowSize = (window.__QUALITY && window.__QUALITY.shadow) || 1536;
     this.shadowTex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, this.shadowTex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, this.shadowSize, this.shadowSize, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
@@ -2117,8 +2127,8 @@ class Game {
       { mesh: rm.road, tex: this.engine.tex.track, normalScale: 0.30, gloss: 0.18, reflect: 0.03, texTint: 1 },
       { mesh: rm.kerb, tex: this.engine.tex.kerb, normalScale: 1.2, gloss: 0.35, reflect: 0.03, texTint: 1 },
       { mesh: rm.paint, tex: this.engine.tex.paint, normalScale: 0.4, gloss: 0.30, reflect: 0.03, texTint: 1 },
-      { mesh: props.props, tex: this.engine.tex.paint, normalScale: 0.35, gloss: 0.16, reflect: 0.02, texTint: 0.55 },
-      { mesh: props.cloth, tex: this.engine.tex.cloth, normalScale: 0.25, gloss: 0.05, reflect: 0.0, texTint: 0.3 }
+      { mesh: props.props, tex: this.engine.tex.paint, normalScale: 0.0, gloss: 0.16, reflect: 0.02, texTint: 0.55 },
+      { mesh: props.cloth, tex: this.engine.tex.cloth, normalScale: 0.0, gloss: 0.05, reflect: 0.0, texTint: 0.3 }
     ]);
 
     const pm = buildKartMesh([0.88, 0.20, 0.16], [0.95, 0.95, 0.92], [0.16, 0.17, 0.22]);
@@ -2926,6 +2936,18 @@ function boot() {
   const canvas = document.getElementById('game');
   const hud = new Hud();
 
+  // ---- quality presets, remembered between visits ----
+  const PRESETS = {
+    high:   { scale: 1.0,  shadow: 1536, bloom: true },
+    medium: { scale: 0.78, shadow: 1024, bloom: true },
+    low:    { scale: 0.58, shadow: 768,  bloom: false }
+  };
+  let qKey = 'high';
+  try { qKey = params.get('q') || localStorage.getItem('duneQ') || 'high'; } catch (e) { qKey = params.get('q') || 'high'; }
+  if (!PRESETS[qKey]) qKey = 'high';
+  window.__QUALITY = PRESETS[qKey];
+  window.__QUALITY_NAME = qKey;
+
   let game;
   try {
     game = new Game(canvas, hud, { autopilot: params.get('auto') === '1' });
@@ -2937,11 +2959,27 @@ function boot() {
 
   if (params.get('menuang')) game.menuAngle = parseFloat(params.get('menuang'));
   const scaleParam = parseFloat(params.get('scale') || '0');
-  let scale = scaleParam || 1;
+  const qScale = (window.__QUALITY && window.__QUALITY.scale) || 1;
+  let scale = scaleParam || qScale;
   game.engine.resize(scale);
+  if (window.__QUALITY && window.__QUALITY.bloom === false) game.engine.bloomOn = false;
   if (params.get('nofx') === '1') { game.engine.bloomOn = false; game.engine.shadowsOn = false; }
   hud.buildMinimap(game);
   document.getElementById('loading').style.display = 'none';
+
+  const qsel = document.getElementById('qsel');
+  if (qsel) {
+    for (const btn of qsel.querySelectorAll('button')) {
+      if (btn.dataset.q === qKey) btn.classList.add('on');
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const q = btn.dataset.q;
+        if (q === qKey) return;
+        try { localStorage.setItem('duneQ', q); } catch (e) {}
+        location.reload();
+      });
+    }
+  }
 
   // ---------- input ----------
   const keys = {};
