@@ -162,10 +162,6 @@ function m4lookAt(o, eye, ctr, up) {
 }
 function m4compose(o, px, py, pz, yaw, pitch, roll, sx, sy, sz) {
   const cy = Math.cos(yaw), sy_ = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch), cr = Math.cos(roll), sr = Math.sin(roll);
-  // R = Ry(yaw) * Rx(pitch) * Rz(roll)
-  const m00 = cy*cr + sy_*sp*sr, m01 = cy*sr - sy_*sp*cr, m02 = sy_*cp;
-  const m10 = -sp*sr,            m11 = cp*cr,             m12 = cp;  // placeholder replaced below
-  // explicit multiplication
   const Ry = [[cy,0,sy_],[0,1,0],[-sy_,0,cy]];
   const Rx = [[1,0,0],[0,cp,-sp],[0,sp,cp]];
   const Rz = [[cr,-sr,0],[sr,cr,0],[0,0,1]];
@@ -191,46 +187,64 @@ const v3 = {
   norm: a=>{ const l = Math.hypot(a[0],a[1],a[2]) || 1; return [a[0]/l,a[1]/l,a[2]/l]; }
 };
 
-// deterministic pseudo random
 function makeRng(seed) {
   let s = seed >>> 0;
   return () => { s ^= s << 13; s >>>= 0; s ^= s >> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; };
 }
 
-// ---------- mesh builder: flat-shaded triangles, pos+nrm+col ----------
+// ---------- mesh builder: pos(3) nrm(3) col(3) uv(2) ----------
 class Mesh {
-  constructor() { this.p = []; this.n = []; this.c = []; }
-  tri(a, b, c, col) {
+  constructor(uvScale) {
+    this.p = []; this.n = []; this.c = []; this.uv = [];
+    this.uvScale = uvScale === undefined ? 0.32 : uvScale;
+  }
+  tri(a, b, c, col, ua, ub, uc) {
     let nx = (b[1]-a[1])*(c[2]-a[2]) - (b[2]-a[2])*(c[1]-a[1]);
     let ny = (b[2]-a[2])*(c[0]-a[0]) - (b[0]-a[0])*(c[2]-a[2]);
     let nz = (b[0]-a[0])*(c[1]-a[1]) - (b[1]-a[1])*(c[0]-a[0]);
     const l = Math.hypot(nx, ny, nz) || 1; nx/=l; ny/=l; nz/=l;
     this.p.push(a[0],a[1],a[2], b[0],b[1],b[2], c[0],c[1],c[2]);
     for (let i = 0; i < 3; i++) { this.n.push(nx,ny,nz); this.c.push(col[0],col[1],col[2]); }
+    if (ua) { this.uv.push(ua[0],ua[1], ub[0],ub[1], uc[0],uc[1]); }
+    else {
+      // triplanar-ish projection from the dominant normal axis
+      const ax = Math.abs(nx), ay = Math.abs(ny), az = Math.abs(nz);
+      const s = this.uvScale;
+      const proj = (v) => ax > ay && ax > az ? [v[2]*s, v[1]*s] : (ay > az ? [v[0]*s, v[2]*s] : [v[0]*s, v[1]*s]);
+      const pa = proj(a), pb = proj(b), pc = proj(c);
+      this.uv.push(pa[0],pa[1], pb[0],pb[1], pc[0],pc[1]);
+    }
   }
-  quad(a, b, c, d, col) { this.tri(a, b, c, col); this.tri(a, c, d, col); }
-  // axis aligned box centered at (x,y,z)
+  quad(a, b, c, d, col, ua, ub, uc, ud) {
+    this.tri(a, b, c, col, ua, ub, uc);
+    this.tri(a, c, d, col, ua, uc, ud);
+  }
   box(x, y, z, sx, sy, sz, col, topCol) {
     const X = sx/2, Y = sy/2, Z = sz/2;
     const p = (i,j,k)=>[x+i*X, y+j*Y, z+k*Z];
     const t = topCol || col;
-    this.quad(p(-1,-1,1), p(1,-1,1), p(1,1,1), p(-1,1,1), col);      // +z
-    this.quad(p(1,-1,-1), p(-1,-1,-1), p(-1,1,-1), p(1,1,-1), col);  // -z
-    this.quad(p(1,-1,1), p(1,-1,-1), p(1,1,-1), p(1,1,1), col);      // +x
-    this.quad(p(-1,-1,-1), p(-1,-1,1), p(-1,1,1), p(-1,1,-1), col);  // -x
-    this.quad(p(-1,1,1), p(1,1,1), p(1,1,-1), p(-1,1,-1), t);        // +y
-    this.quad(p(-1,-1,-1), p(1,-1,-1), p(1,-1,1), p(-1,-1,1), col);  // -y
+    const s = this.uvScale;
+    const uv = (w, h, off) => [[0, 0], [w*s, 0], [w*s, h*s], [0, h*s]];
+    let u;
+    u = uv(sx, sy); this.quad(p(-1,-1,1), p(1,-1,1), p(1,1,1), p(-1,1,1), col, u[0],u[1],u[2],u[3]);
+    u = uv(sx, sy); this.quad(p(1,-1,-1), p(-1,-1,-1), p(-1,1,-1), p(1,1,-1), col, u[0],u[1],u[2],u[3]);
+    u = uv(sz, sy); this.quad(p(1,-1,1), p(1,-1,-1), p(1,1,-1), p(1,1,1), col, u[0],u[1],u[2],u[3]);
+    u = uv(sz, sy); this.quad(p(-1,-1,-1), p(-1,-1,1), p(-1,1,1), p(-1,1,-1), col, u[0],u[1],u[2],u[3]);
+    u = uv(sx, sz); this.quad(p(-1,1,1), p(1,1,1), p(1,1,-1), p(-1,1,-1), t, u[0],u[1],u[2],u[3]);
+    u = uv(sx, sz); this.quad(p(-1,-1,-1), p(1,-1,-1), p(1,-1,1), p(-1,-1,1), col, u[0],u[1],u[2],u[3]);
   }
   cyl(x, y, z, r, h, seg, col, capCol, axis) {
-    // axis: 'y' (default), 'x', 'z'
     const ax = axis || 'y';
     const put = (u, v, w) => ax === 'y' ? [x+u, y+w, z+v] : ax === 'x' ? [x+w, y+u, z+v] : [x+u, y+v, z+w];
+    const s = this.uvScale;
+    const circ = TAU * r;
     for (let i = 0; i < seg; i++) {
       const a0 = i/seg*TAU, a1 = (i+1)/seg*TAU;
       const c0 = Math.cos(a0), s0 = Math.sin(a0), c1 = Math.cos(a1), s1 = Math.sin(a1);
       const b0 = put(c0*r, s0*r, -h/2), b1 = put(c1*r, s1*r, -h/2);
       const t0 = put(c0*r, s0*r, h/2), t1 = put(c1*r, s1*r, h/2);
-      this.quad(b0, b1, t1, t0, col);
+      const u0 = (i / seg) * circ * s, u1 = ((i + 1) / seg) * circ * s;
+      this.quad(b0, b1, t1, t0, col, [u0, 0], [u1, 0], [u1, h*s], [u0, h*s]);
       if (capCol) {
         const cc = put(0, 0, h/2), cc2 = put(0, 0, -h/2);
         this.tri(cc, t0, t1, capCol);
@@ -238,11 +252,9 @@ class Mesh {
       }
     }
   }
-  // extruded ribbon between two arrays of points
-  ribbon(ptsA, ptsB, col, uvs) { }
   addMesh(m, xf) {
-    const P = m.p, N = m.n, C = m.c;
-    for (let i = 0; i < P.length; i += 3) {
+    const P = m.p, N = m.n, C = m.c, U = m.uv;
+    for (let i = 0, k = 0; i < P.length; i += 3, k += 2) {
       let px = P[i], py = P[i+1], pz = P[i+2];
       let nx = N[i], ny = N[i+1], nz = N[i+2];
       if (xf) {
@@ -256,37 +268,209 @@ class Mesh {
         px = x; py = y; pz = z; nx = a; ny = b; nz = c;
       }
       this.p.push(px, py, pz); this.n.push(nx, ny, nz); this.c.push(C[i], C[i+1], C[i+2]);
+      this.uv.push(U[k], U[k+1]);
     }
   }
   get count() { return this.p.length / 3; }
-  data() { return new Float32Array(this.p.concat([]).map((v, i) => v)); }
   build(gl) {
     const n = this.count;
-    const arr = new Float32Array(n * 9);
-    for (let i = 0, j = 0, k = 0; i < n; i++) {
+    const arr = new Float32Array(n * 11);
+    for (let i = 0, j = 0, k = 0, m = 0; i < n; i++) {
       arr[j++] = this.p[k]; arr[j++] = this.p[k+1]; arr[j++] = this.p[k+2];
       arr[j++] = this.n[k]; arr[j++] = this.n[k+1]; arr[j++] = this.n[k+2];
       arr[j++] = this.c[k]; arr[j++] = this.c[k+1]; arr[j++] = this.c[k+2];
-      k += 3;
+      arr[j++] = this.uv[m]; arr[j++] = this.uv[m+1];
+      k += 3; m += 2;
     }
     const vao = gl.createVertexArray();
     gl.bindVertexArray(vao);
     const buf = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.bufferData(gl.ARRAY_BUFFER, arr, gl.STATIC_DRAW);
-    const S = 36;
+    const S = 44;
     gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, S, 0);
     gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, S, 12);
     gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 3, gl.FLOAT, false, S, 24);
+    gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 2, gl.FLOAT, false, S, 36);
     gl.bindVertexArray(null);
     return { vao, count: n };
   }
 }
 
+// ---- 05-textures ----
+// ============ procedural textures (generated at load, no assets) ============
+
+function ihash(x, y) {
+  let h = x * 374761393 + y * 668265263;
+  h = (h ^ (h >> 13)) * 1274126177;
+  return ((h ^ (h >> 16)) >>> 0) / 4294967296;
+}
+function vnoise(x, y) {
+  const xi = Math.floor(x), yi = Math.floor(y);
+  const xf = x - xi, yf = y - yi;
+  const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+  const a = ihash(xi, yi), b = ihash(xi + 1, yi), c = ihash(xi, yi + 1), d = ihash(xi + 1, yi + 1);
+  return lerp(lerp(a, b, u), lerp(c, d, u), v);
+}
+function fbmT(x, y, oct) {
+  let s = 0, a = 0.5, f = 1, n = 0;
+  for (let i = 0; i < oct; i++) { s += vnoise(x * f, y * f) * a; n += a; a *= 0.5; f *= 2.03; }
+  return s / n;
+}
+// tileable value noise: wraps the lattice at `period`
+function vnoiseTile(x, y, period) {
+  const xi = Math.floor(x), yi = Math.floor(y);
+  const xf = x - xi, yf = y - yi;
+  const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+  const w = (i) => ((i % period) + period) % period;
+  const a = ihash(w(xi), w(yi)), b = ihash(w(xi + 1), w(yi)), c = ihash(w(xi), w(yi + 1)), d = ihash(w(xi + 1), w(yi + 1));
+  return lerp(lerp(a, b, u), lerp(c, d, u), v);
+}
+function fbmTile(x, y, oct, period) {
+  let s = 0, a = 0.5, f = 1, n = 0;
+  for (let i = 0; i < oct; i++) { s += vnoiseTile(x * f, y * f, period * f) * a; n += a; a *= 0.5; f *= 2; }
+  return s / n;
+}
+
+function makeTex(size, fn) {
+  const data = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const i = (y * size + x) * 4;
+      const o = fn(x / size, y / size, x, y);
+      data[i] = clamp(o[0], 0, 1) * 255;
+      data[i+1] = clamp(o[1], 0, 1) * 255;
+      data[i+2] = clamp(o[2], 0, 1) * 255;
+      data[i+3] = clamp(o[3] === undefined ? 1 : o[3], 0, 1) * 255;
+    }
+  }
+  return { size, data };
+}
+
+// ---- track surface: worn asphalt / compacted dirt ----
+function texTrack() {
+  const S = 512, P = 16;
+  return makeTex(S, (u, v, px, py) => {
+    const x = u * P, y = v * P;
+    const large = fbmTile(x * 0.35, y * 0.35, 4, P * 0.35);
+    const mid = fbmTile(x * 1.6, y * 1.6, 3, P * 1.6);
+    const fine = fbmTile(x * 9, y * 9, 2, P * 9);
+    const grain = vnoiseTile(x * 42, y * 42, P * 42);
+    // aggregate specks
+    const speck = grain > 0.72 ? 1 : (grain < 0.22 ? -1 : 0);
+    // cracks
+    const crack = Math.abs(fbmTile(x * 2.4 + 11, y * 2.4, 3, P * 2.4) - 0.5);
+    const crackMask = smoothstep(0.028, 0.0, crack) * (mid > 0.42 ? 1 : 0.3);
+    let base = 0.50 + large * 0.10 + mid * 0.05 + fine * 0.025;
+    base += speck * 0.022;
+    base -= crackMask * 0.07;
+    // wear patches (lighter polished areas)
+    const wear = smoothstep(0.58, 0.78, fbmTile(x * 0.6 + 3, y * 0.6, 3, P * 0.6));
+    base += wear * 0.045;
+    const r = base * 1.06, g = base * 0.97, b = base * 0.88;
+    const height = 0.5 + (grain - 0.5) * 0.38 + speck * 0.12 - crackMask * 0.4 + mid * 0.1;
+    return [r, g, b, height];
+  });
+}
+
+// ---- sand / desert floor ----
+function texSand() {
+  const S = 512, P = 12;
+  return makeTex(S, (u, v, px, py) => {
+    const x = u * P, y = v * P;
+    const dune = fbmTile(x * 0.22, y * 0.22, 4, P * 0.22);
+    const mid = fbmTile(x * 1.2, y * 1.2, 3, P * 1.2);
+    const grain = vnoiseTile(x * 55, y * 55, P * 55);
+    // wind ripples
+    const warp = fbmTile(x * 0.7, y * 0.7, 2, P * 0.7) * 6.0;
+    const ripple = Math.sin((y * 3.4 + warp) * 1.7) * 0.5 + 0.5;
+    const ripple2 = Math.sin((x * 1.1 + warp * 1.7) * 2.1) * 0.5 + 0.5;
+    let base = 0.80 + dune * 0.14 + mid * 0.05;
+    base += (ripple - 0.5) * 0.022 + (ripple2 - 0.5) * 0.012;
+    base += (grain - 0.5) * 0.06;
+    const r = base * 1.0, g = base * 0.80, b = base * 0.60;
+    const height = 0.5 + (ripple - 0.5) * 0.22 + (grain - 0.5) * 0.3 + dune * 0.18;
+    return [r, g, b, height];
+  });
+}
+
+// ---- kerb: painted stripes with grime and scuffs ----
+function texKerb() {
+  const S = 256;
+  return makeTex(S, (u, v, px, py) => {
+    const x = u * 8, y = v * 8;
+    const stripe = Math.floor(v * 4) % 2 === 0;
+    const grime = fbmTile(x * 3, y * 3, 3, 24);
+    const grain = vnoiseTile(x * 40, y * 40, 320);
+    const scuff = smoothstep(0.62, 0.85, fbmTile(x * 1.6, y * 1.6, 3, 13));
+    let base = stripe ? [0.86, 0.16, 0.13] : [0.94, 0.93, 0.90];
+    const dirt = 0.16 + grime * 0.20 + scuff * 0.22;
+    const r = lerp(base[0], 0.42, dirt) * (0.94 + grain * 0.12);
+    const g = lerp(base[1], 0.34, dirt) * (0.94 + grain * 0.12);
+    const b = lerp(base[2], 0.28, dirt) * (0.94 + grain * 0.12);
+    const height = 0.5 + (grain - 0.5) * 0.3 + scuff * 0.15;
+    return [r, g, b, height];
+  });
+}
+
+// ---- painted metal for kart panels ----
+function texPaint() {
+  const S = 256, P = 8;
+  return makeTex(S, (u, v, px, py) => {
+    const x = u * P, y = v * P;
+    const streak = fbmTile(x * 2.0, y * 14.0, 3, P * 14);
+    const grain = vnoiseTile(x * 60, y * 60, P * 60);
+    const chip = smoothstep(0.80, 0.88, fbmTile(x * 5.5 + 7, y * 5.5, 3, P * 5.5));
+    let base = 0.95 + (streak - 0.5) * 0.06 + (grain - 0.5) * 0.035;
+    base = lerp(base, 0.42, chip * 0.8);
+    return [base, base, base, 0.5 + (grain - 0.5) * 0.25];
+  });
+}
+
+// ---- tyre rubber ----
+function texRubber() {
+  const S = 128, P = 6;
+  return makeTex(S, (u, v, px, py) => {
+    const x = u * P, y = v * P;
+    const grain = vnoiseTile(x * 50, y * 50, P * 50);
+    const tread = Math.sin(x * 34) * 0.5 + 0.5;
+    const base = 0.10 + grain * 0.07 + tread * 0.02;
+    return [base, base, base * 1.03, 0.5 + (grain - 0.5) * 0.4 + tread * 0.1];
+  });
+}
+
+// ---- cloth / crowd colours (tiny, used for crowd quads) ----
+function texCloth() {
+  const S = 64, P = 4;
+  return makeTex(S, (u, v, px, py) => {
+    const x = u * P, y = v * P;
+    const weave = (Math.sin(x * 44) * 0.5 + 0.5) * 0.5 + (Math.sin(y * 44) * 0.5 + 0.5) * 0.5;
+    const n = fbmTile(x * 6, y * 6, 2, P * 6);
+    const base = 0.75 + n * 0.2 + weave * 0.05;
+    return [base, base, base, 0.5 + weave * 0.2];
+  });
+}
+
+function uploadTex(gl, tex, repeat) {
+  const t = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, tex.size, tex.size, 0, gl.RGBA, gl.UNSIGNED_BYTE, tex.data);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+  const ext = gl.getExtension('EXT_texture_filter_anisotropic');
+  if (ext) {
+    const max = gl.getParameter(ext.MAX_TEXTURE_MAX_ANISOTROPY_EXT);
+    gl.texParameterf(gl.TEXTURE_2D, ext.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, max));
+  }
+  return t;
+}
+
 // ---- 10-track ----
 // ============ track spline + world geometry ============
 
-// control points: x, y, z, halfWidth
 const CTRL = [
   [   0,  0.0, -110, 7.0],
   [  62,  2.5, -128, 7.0],
@@ -315,15 +499,14 @@ function catmull(p0, p1, p2, p3, t) {
 }
 
 function buildTrack() {
-  const N = CTRL.length, PER = 44, S = N * PER; // samples
+  const N = CTRL.length, PER = 44, S = N * PER;
   const raw = [];
   for (let i = 0; i < N; i++) {
     const p0 = CTRL[(i - 1 + N) % N], p1 = CTRL[i], p2 = CTRL[(i + 1) % N], p3 = CTRL[(i + 2) % N];
     for (let j = 0; j < PER; j++) {
       const t = j / PER;
       const p = catmull(p0, p1, p2, p3, t);
-      const w = lerp(p1[3], p2[3], t);
-      raw.push([p[0], p[1], p[2], w]);
+      raw.push([p[0], p[1], p[2], lerp(p1[3], p2[3], t)]);
     }
   }
   const tr = { S, pos: [], fwd: [], right: [], up: [], width: [], curv: [], arc: [], len: 0 };
@@ -422,28 +605,28 @@ function surfaceY(tr, i, l) {
 }
 
 const PAL = {
-  sand:      [0.86, 0.62, 0.40],
-  sandDark:  [0.70, 0.48, 0.30],
-  sandLight: [0.98, 0.78, 0.52],
-  road:      [0.60, 0.55, 0.52],
-  roadAlt:   [0.65, 0.59, 0.55],
-  kerbR:     [0.86, 0.20, 0.16],
-  kerbW:     [0.93, 0.91, 0.86],
-  palmTrunk: [0.34, 0.24, 0.16],
-  palmLeaf:  [0.20, 0.36, 0.18],
-  palmLeaf2: [0.26, 0.44, 0.20],
-  rock:      [0.46, 0.38, 0.31],
-  rockDark:  [0.36, 0.29, 0.24],
-  metal:     [0.42, 0.44, 0.48],
+  sand:      [1.00, 0.96, 0.90],
+  sandDark:  [0.80, 0.74, 0.66],
+  sandLight: [1.06, 1.02, 0.96],
+  road:      [1.00, 1.00, 1.00],
+  roadAlt:   [1.00, 1.00, 1.00],
+  kerb:      [1.00, 1.00, 1.00],
+  palmTrunk: [0.36, 0.25, 0.16],
+  palmLeaf:  [0.22, 0.40, 0.19],
+  palmLeaf2: [0.28, 0.48, 0.22],
+  rock:      [0.62, 0.50, 0.40],
+  rockDark:  [0.48, 0.38, 0.30],
+  metal:     [0.55, 0.57, 0.60],
   darkMetal: [0.20, 0.21, 0.24],
-  white:     [0.92, 0.92, 0.90],
-  black:     [0.10, 0.10, 0.12],
-  tire:      [0.13, 0.13, 0.14],
-  banner1:   [0.90, 0.35, 0.12],
-  banner2:   [0.15, 0.55, 0.75],
-  banner3:   [0.92, 0.78, 0.20],
-  pyramid:   [0.72, 0.52, 0.34],
-  glow:      [1.7, 1.4, 0.8]
+  white:     [0.95, 0.95, 0.93],
+  black:     [0.06, 0.06, 0.07],
+  tire:      [0.12, 0.12, 0.13],
+  banner1:   [0.92, 0.32, 0.12],
+  banner2:   [0.12, 0.50, 0.72],
+  banner3:   [0.95, 0.76, 0.16],
+  pyramid:   [0.92, 0.72, 0.50],
+  glow:      [2.2, 1.7, 0.9],
+  cloth:     [1.0, 1.0, 1.0]
 };
 
 function hash2(x, y) {
@@ -460,43 +643,49 @@ function fbm(x, y) {
   return noise2(x, y) * 0.55 + noise2(x*2.1, y*2.1) * 0.28 + noise2(x*4.3, y*4.3) * 0.17;
 }
 
-function buildRoadMesh(tr) {
-  const m = new Mesh();
+// ---------- road, kerbs, start line (separate meshes for separate materials) ----------
+function buildRoadMeshes(tr) {
+  const road = new Mesh(1);
+  const kerb = new Mesh(1);
+  const paint = new Mesh(1);
   const S = tr.S;
   const A = [0,0,0], B = [0,0,0], C = [0,0,0], D = [0,0,0];
-  const L = 4;
+  const L = 5;
+  const UV_S = 7.0; // metres per texture tile
   for (let i = 0; i < S; i++) {
     const j = (i + 1) % S;
     const w0 = tr.width[i], w1 = tr.width[j];
-    const shade = 0.88 + 0.20 * noise2(i * 0.31, 3.7) + 0.06 * noise2(i * 1.7, 8.1);
+    const v0 = tr.arc[i] / UV_S, v1 = (tr.arc[i] + (tr.len / S)) / UV_S;
+    const shade = 0.90 + 0.16 * noise2(i * 0.31, 3.7) + 0.05 * noise2(i * 1.7, 8.1);
     for (let k = 0; k < L; k++) {
       const t0 = -1 + 2 * k / L, t1 = -1 + 2 * (k + 1) / L;
+      const mid = (t0 + t1) * 0.5;
+      // darker, polished racing line down the middle of each side
+      const rubber = 1 - 0.16 * Math.exp(-Math.pow((Math.abs(mid) - 0.42) / 0.30, 2));
+      const edge = 1 - 0.10 * smoothstep(0.82, 1.0, Math.abs(mid));
+      const sh = shade * rubber * edge;
+      const col = [sh * 0.80, sh * 0.74, sh * 0.68];
       trackPoint(tr, i, t0 * w0, A); trackPoint(tr, i, t1 * w0, B);
       trackPoint(tr, j, t1 * w1, C); trackPoint(tr, j, t0 * w1, D);
-      const mid = (t0 + t1) * 0.5;
-      const rubber = 1 - 0.09 * Math.exp(-Math.pow((Math.abs(mid) - 0.45) / 0.28, 2));
-      const base = (k === (L >> 1)) ? PAL.roadAlt : PAL.road;
-      m.quad(A, B, C, D, [base[0]*shade*rubber, base[1]*shade*rubber, base[2]*shade*rubber]);
+      const u0 = (t0 * w0) / UV_S, u1 = (t1 * w0) / UV_S;
+      const u0b = (t0 * w1) / UV_S, u1b = (t1 * w1) / UV_S;
+      road.quad(A, B, C, D, col, [u0, v0], [u1, v0], [u1b, v1], [u0b, v1]);
     }
+    // kerbs (texture carries the stripe pattern)
     for (const side of [-1, 1]) {
-      const stripe = (Math.floor(tr.arc[i] / 3.2) % 2 === 0) ? PAL.kerbR : PAL.kerbW;
       const a0 = side * w0, a1 = side * (w0 + 1.15);
       const b0 = side * w1, b1 = side * (w1 + 1.15);
       trackPoint(tr, i, a0, A); trackPoint(tr, i, a1, B);
       trackPoint(tr, j, b1, C); trackPoint(tr, j, b0, D);
-      if (side > 0) m.quad(A, B, C, D, stripe); else m.quad(B, A, D, C, stripe);
-    }
-    for (const side of [-1, 1]) {
-      const a0 = side * (w0 + 1.15), a1 = side * (w0 + 3.4);
-      const b0 = side * (w1 + 1.15), b1 = side * (w1 + 3.4);
-      trackPoint(tr, i, a0, A); trackPoint(tr, i, a1, B);
-      trackPoint(tr, j, b1, C); trackPoint(tr, j, b0, D);
-      const c = [PAL.sand[0]*0.92, PAL.sand[1]*0.90, PAL.sand[2]*0.86];
-      if (side > 0) m.quad(A, B, C, D, c); else m.quad(B, A, D, C, c);
+      const kv0 = tr.arc[i] / 12.8, kv1 = v1 * (UV_S / 12.8);
+      const kc = [0.95, 0.95, 0.95];
+      if (side > 0) kerb.quad(A, B, C, D, kc, [0, kv0], [0.9, kv0], [0.9, kv1], [0, kv1]);
+      else kerb.quad(B, A, D, C, kc, [0, kv0], [0.9, kv0], [0.9, kv1], [0, kv1]);
     }
   }
+  // start / finish line
   const w = tr.width[0];
-  const cols = 10, rows = 3;
+  const cols = 12, rows = 3;
   for (let r = 0; r < rows; r++) {
     const i0 = r % S, i1 = (r + 1) % S;
     for (let c = 0; c < cols; c++) {
@@ -504,18 +693,28 @@ function buildRoadMesh(tr) {
       trackPoint(tr, i0, t0 * w, A); trackPoint(tr, i0, t1 * w, B);
       trackPoint(tr, i1, t1 * w, C); trackPoint(tr, i1, t0 * w, D);
       const white = ((c + r) % 2) === 0;
-      m.quad(A, B, C, D, white ? [0.95, 0.95, 0.93] : [0.10, 0.10, 0.12]);
+      paint.quad(A, B, C, D, white ? [1.02, 1.02, 1.0] : [0.05, 0.05, 0.06]);
     }
   }
-  return m;
+  return { road, kerb, paint };
 }
 
-function buildTerrain(tr) {
-  const m = new Mesh();
+// ---------- terrain with baked ambient occlusion ----------
+function buildTerrain(tr, plan) {
+  const m = new Mesh(1);
   const R = 300, CELL = 5.5;
   const NX = Math.ceil(2 * R / CELL);
   const H = new Float32Array((NX + 1) * (NX + 1));
+  const AO = new Float32Array((NX + 1) * (NX + 1));
   const X0 = -10, Z0 = -10;
+  // occluders for baked AO
+  const occ = [];
+  if (plan) {
+    for (const p of plan.palms) occ.push([p.x, p.z, 2.6, 0.55]);
+    for (const r of plan.rocks) occ.push([r.x, r.z, r.s * 1.5, 0.6]);
+    for (const g of plan.stands) occ.push([g.x, g.z, 15, 0.7]);
+    for (const l of plan.lights) occ.push([l.x, l.z, 1.2, 0.45]);
+  }
   for (let iz = 0; iz <= NX; iz++) {
     for (let ix = 0; ix <= NX; ix++) {
       const x = X0 - R + ix * CELL, z = Z0 - R + iz * CELL;
@@ -523,56 +722,141 @@ function buildTerrain(tr) {
       const l = lateralOffset(tr, i, x, z);
       const al = Math.abs(l);
       const halfW = tr.width[i];
-      const surf = surfaceY(tr, i, clamp(l, -halfW - 3.4, halfW + 3.4));
+      const surf = surfaceY(tr, i, clamp(l, -halfW - 3.6, halfW + 3.6));
       const dune = surf + 1.2 + 7.5 * fbm(x * 0.012, z * 0.012) + 2.2 * fbm(x * 0.045 + 5, z * 0.045);
       const t = smoothstep(6, 46, al - halfW);
       const rough = 0.42 * fbm(x * 0.16 + 3.1, z * 0.16) - 0.12;
-      let y = lerp(surf - 0.45 + rough, dune, t);
-      if (al < halfW + 3.2) y = surf - 0.45 + rough * 0.4;
+      const kEdge = halfW + 1.15;
+      let y;
+      if (al <= kEdge) {
+        y = surf - 0.6;
+      } else {
+        const e1 = smoothstep(kEdge, kEdge + 3.5, al);
+        y = lerp(surf - 0.10, surf - 0.60, e1) + rough * e1;
+      }
+      y = lerp(y, dune, t);
       H[iz * (NX + 1) + ix] = y;
+      let ao = 1;
+      for (const o of occ) {
+        const dx = x - o[0], dz = z - o[1];
+        const d = Math.hypot(dx, dz);
+        if (d < o[2] * 2.2) ao -= o[3] * Math.pow(1 - clamp(d / (o[2] * 2.2), 0, 1), 2);
+      }
+      AO[iz * (NX + 1) + ix] = clamp(ao, 0.45, 1);
     }
   }
-  const cA = PAL.sand, cB = PAL.sandLight, cC = PAL.sandDark;
   for (let iz = 0; iz < NX; iz++) {
     for (let ix = 0; ix < NX; ix++) {
       const x0 = X0 - R + ix * CELL, x1 = x0 + CELL;
       const z0 = Z0 - R + iz * CELL, z1 = z0 + CELL;
       const y00 = H[iz*(NX+1)+ix], y10 = H[iz*(NX+1)+ix+1], y11 = H[(iz+1)*(NX+1)+ix+1], y01 = H[(iz+1)*(NX+1)+ix];
+      const a00 = AO[iz*(NX+1)+ix], a10 = AO[iz*(NX+1)+ix+1], a11 = AO[(iz+1)*(NX+1)+ix+1], a01 = AO[(iz+1)*(NX+1)+ix];
       const n = fbm(x0 * 0.08, z0 * 0.08);
       const n2 = fbm(x0 * 0.3 + 11, z0 * 0.3);
-      const c = n2 > 0.62 ? cB : (n > 0.55 ? cC : cA);
-      const sh = 0.9 + 0.2 * n2;
-      m.quad([x0,y00,z0], [x0,y01,z1], [x1,y11,z1], [x1,y10,z0], [c[0]*sh, c[1]*sh, c[2]*sh]);
+      const warm = 0.94 + n * 0.12;
+      const tint = [warm * (0.98 + n2 * 0.06), warm * (0.94 + n2 * 0.05), warm * (0.88 + n2 * 0.05)];
+      const uvS = 9;
+      const p00 = [x0, y00, z0], p01 = [x0, y01, z1], p11 = [x1, y11, z1], p10 = [x1, y10, z0];
+      const c00 = [tint[0]*a00, tint[1]*a00, tint[2]*a00];
+      const c01 = [tint[0]*a01, tint[1]*a01, tint[2]*a01];
+      const c11 = [tint[0]*a11, tint[1]*a11, tint[2]*a11];
+      const c10 = [tint[0]*a10, tint[1]*a10, tint[2]*a10];
+      m.tri(p00, p01, p11, c00,
+        [x0/uvS, z0/uvS], [x0/uvS, z1/uvS], [x1/uvS, z1/uvS]);
+      // second triangle with its own colours
+      m.tri(p00, p11, p10, c00, [x0/uvS, z0/uvS], [x1/uvS, z1/uvS], [x1/uvS, z0/uvS]);
     }
   }
   return m;
 }
 
 // ---- 20-props ----
-// ============ scenery props (all static, merged into the world mesh) ============
+// ============ scenery: plan (positions first) then build geometry ============
 
-function palmTree(m, x, y, z, s, rng, rot) {
+function planProps(tr) {
+  const rng = makeRng(20261220);
+  const S = tr.S;
+  const plan = { palms: [], rocks: [], stacks: [], boards: [], stands: [], lights: [], bushes: [], poles: [] };
+  const P = [0,0,0];
+  for (let i = 0; i < S; i += 6) {
+    for (const side of [-1, 1]) {
+      if (rng() > 0.55) continue;
+      const w = tr.width[i];
+      const off = (w + 5.5 + rng() * 11) * side;
+      trackPoint(tr, i, off, P);
+      const gy = surfaceY(tr, i, off) - 0.4;
+      const r = rng();
+      if (r > 0.40) plan.palms.push({ x: P[0], y: gy, z: P[2], s: 0.85 + rng() * 0.6, rot: rng() * TAU, seed: (rng() * 1e6) | 0 });
+      else if (r > 0.12) plan.rocks.push({ x: P[0], y: gy, z: P[2], s: 1.0 + rng() * 1.9, seed: (rng() * 1e6) | 0 });
+      else plan.bushes.push({ x: P[0], y: gy, z: P[2], s: 0.6 + rng() * 0.7, seed: (rng() * 1e6) | 0 });
+    }
+  }
+  for (let i = 0; i < S; i += 5) {
+    if (Math.abs(tr.curv[i]) < 0.008) continue;
+    const side = tr.curv[i] > 0 ? -1 : 1;
+    const w = tr.width[i];
+    trackPoint(tr, i, (w + 2.3) * side, P);
+    plan.stacks.push({ x: P[0], y: surfaceY(tr, i, (w + 2.3) * side) - 0.2, z: P[2], n: 3 + ((rng() * 2) | 0) });
+  }
+  for (let i = 10; i < S; i += 24) {
+    for (const side of [-1, 1]) {
+      if (rng() > 0.68) continue;
+      const w = tr.width[i];
+      const off = (w + 4.8) * side;
+      trackPoint(tr, i, off, P);
+      const f = tr.fwd[i];
+      const col = [PAL.banner1, PAL.banner2, PAL.banner3][(rng() * 3) | 0];
+      plan.boards.push({ x: P[0], y: surfaceY(tr, i, off) - 0.35, z: P[2], yaw: Math.atan2(f[0], f[2]) + (side > 0 ? PI : 0), len: 4.2 + rng() * 1.8, col });
+    }
+  }
+  for (const [idx, side] of [[S - 6, 1], [S - 22, 1], [8, -1], [S - 40, -1]]) {
+    const w = tr.width[idx];
+    const off = (w + 12) * side;
+    trackPoint(tr, idx, off, P);
+    const f = tr.fwd[idx];
+    plan.stands.push({ x: P[0], y: surfaceY(tr, idx, off) - 0.5, z: P[2], yaw: Math.atan2(f[0], f[2]) + (side > 0 ? PI : 0), rows: 6, len: 26, seed: (rng() * 1e6) | 0 });
+  }
+  for (let k = 0; k < 14; k++) {
+    const i = Math.round(k * S / 14);
+    const side = (k % 2 === 0) ? 1 : -1;
+    const w = tr.width[i];
+    const off = (w + 13) * side;
+    trackPoint(tr, i, off, P);
+    const f = tr.fwd[i];
+    plan.lights.push({ x: P[0], y: surfaceY(tr, i, off) - 0.5, z: P[2], yaw: Math.atan2(f[0], f[2]) + (side > 0 ? PI : 0) });
+  }
+  for (let i = 20; i < S; i += 34) {
+    const side = (i % 68 === 20) ? 1 : -1;
+    const w = tr.width[i];
+    const off = (w + 8.5) * side;
+    trackPoint(tr, i, off, P);
+    plan.poles.push({ x: P[0], y: surfaceY(tr, i, off) - 0.5, z: P[2], h: 7 + rng() * 2 });
+  }
+  return plan;
+}
+
+function palmTree(m, p, rng) {
+  const s = p.s, x = p.x, z = p.z;
+  let py = p.y;
   const segs = 7, h = 8.2 * s;
-  let px = x, pz = z, py = y;
+  let px = x, pz = z;
   const lean = (rng() - 0.5) * 0.9;
-  const lx = Math.cos(rot) * lean, lz = Math.sin(rot) * lean;
+  const lx = Math.cos(p.rot) * lean, lz = Math.sin(p.rot) * lean;
   for (let i = 0; i < segs; i++) {
     const t = i / segs;
     const r0 = (0.42 - 0.22 * t) * s;
     const segH = h / segs;
     const cx = px + lx * t * t * 2.2 * s, cz = pz + lz * t * t * 2.2 * s;
-    const col = i % 2 ? PAL.palmTrunk : [PAL.palmTrunk[0]*0.85, PAL.palmTrunk[1]*0.85, PAL.palmTrunk[2]*0.85];
+    const col = i % 2 ? PAL.palmTrunk : [PAL.palmTrunk[0]*0.82, PAL.palmTrunk[1]*0.82, PAL.palmTrunk[2]*0.82];
     m.cyl(cx, py + segH * 0.5, cz, r0, segH * 1.02, 6, col, null, 'y');
-    py += segH;
-    px = cx; pz = cz;
+    py += segH; px = cx; pz = cz;
   }
-  // fronds
   const top = [px, py, pz];
-  const nf = 9;
+  const nf = 10;
   for (let f = 0; f < nf; f++) {
-    const a = (f / nf) * TAU + rot;
+    const a = (f / nf) * TAU + p.rot;
     const droop = 0.55 + rng() * 0.5;
-    const len = (3.4 + rng() * 1.6) * s;
+    const len = (3.4 + rng() * 1.7) * s;
     const dir = [Math.cos(a), 0, Math.sin(a)];
     const side = [-Math.sin(a), 0, Math.cos(a)];
     const col = (f % 2) ? PAL.palmLeaf : PAL.palmLeaf2;
@@ -587,87 +871,154 @@ function palmTree(m, x, y, z, s, rng, rot) {
       const cy = top[1] + hgt;
       const L = [cx - side[0]*w, cy - 0.16*s, cz - side[2]*w];
       const R = [cx + side[0]*w, cy - 0.16*s, cz + side[2]*w];
-      if (k > 1) {
-        m.quad(prevL, prevR, R, L, col);
-        m.tri(prevL, L, R, col);
-      }
+      if (k > 1) { m.quad(prevL, prevR, R, L, col); m.tri(prevL, L, R, col); }
       prevL = L; prevR = R;
     }
   }
 }
 
-function rock(m, x, y, z, s, rng) {
-  const n = 6 + Math.floor(rng() * 3);
+function rockMesh(m, p, rng) {
+  const n = 6 + Math.floor(rng() * 4);
   const pts = [];
+  const s = p.s;
   for (let i = 0; i < n; i++) {
     const a = (i / n) * TAU;
     const r = (0.8 + rng() * 0.7) * s;
-    pts.push([x + Math.cos(a) * r, y, z + Math.sin(a) * r]);
+    pts.push([p.x + Math.cos(a) * r, p.y, p.z + Math.sin(a) * r]);
   }
-  const topY = y + (1.1 + rng() * 0.9) * s;
-  const top = [x + (rng() - 0.5) * s * 0.6, topY, z + (rng() - 0.5) * s * 0.6];
-  const col = rng() > 0.5 ? PAL.rock : PAL.rockDark;
+  const top = [p.x + (rng() - 0.5) * s * 0.6, p.y + (1.1 + rng() * 0.9) * s, p.z + (rng() - 0.5) * s * 0.6];
   for (let i = 0; i < n; i++) {
     const a = pts[i], b = pts[(i + 1) % n];
-    m.tri(a, b, top, [col[0] * (0.9 + rng() * 0.2), col[1] * (0.9 + rng() * 0.2), col[2] * (0.9 + rng() * 0.2)]);
+    const shade = 0.86 + rng() * 0.24;
+    const col = rng() > 0.5 ? PAL.rock : PAL.rockDark;
+    m.tri(a, b, top, [col[0]*shade, col[1]*shade, col[2]*shade]);
   }
 }
 
-function tireStack(m, x, y, z, count, s) {
-  for (let i = 0; i < count; i++) {
-    m.cyl(x, y + 0.34 * s * i + 0.17 * s, z, 0.62 * s, 0.34 * s, 8, PAL.tire, PAL.black, 'y');
+function bushMesh(m, p, rng) {
+  const n = 5 + ((rng() * 4) | 0);
+  for (let i = 0; i < n; i++) {
+    const a = rng() * TAU, r = rng() * p.s * 0.7;
+    const h = p.s * (0.5 + rng() * 0.7);
+    const c = [0.34 + rng()*0.1, 0.30 + rng()*0.1, 0.16 + rng()*0.08];
+    m.box(p.x + Math.cos(a) * r, p.y + h * 0.4, p.z + Math.sin(a) * r, 0.16, h, 0.16, c);
   }
 }
 
-function adBoard(m, x, y, z, yaw, len, col) {
-  const t = m4compose(mat4(), x, y, z, yaw, 0, 0, 1, 1, 1);
-  const b = new Mesh();
-  const h = 1.15;
-  // frame
-  b.box(0, h * 0.5 + 0.35, 0, len, h, 0.16, [0.86, 0.86, 0.84], [0.92, 0.92, 0.9]);
-  // coloured panel inset
-  b.box(0, h * 0.5 + 0.35, 0.10, len - 0.5, h - 0.34, 0.06, col);
-  // graphic stripes on the panel
-  const stripes = Math.max(2, Math.round(len / 1.8));
-  for (let i = 0; i < stripes; i++) {
-    const w = (len - 0.7) / stripes;
-    b.box(-(len - 0.7) / 2 + w * (i + 0.5), h * 0.5 + 0.35, 0.15, w * 0.62, 0.18, 0.03, [0.96, 0.96, 0.94]);
-  }
-  // legs
-  for (const sgn of [-1, 1]) b.box(sgn * (len / 2 - 0.35), 0.18, 0, 0.14, 0.5, 0.14, PAL.darkMetal);
-  m.addMesh(b, t);
-}
-
-function floodlight(m, x, y, z, yaw) {
-  const t = m4compose(mat4(), x, y, z, yaw, 0, 0, 1, 1, 1);
-  const b = new Mesh();
-  b.box(0, 5.2, 0, 0.42, 10.4, 0.42, PAL.metal);
-  b.box(0, 10.6, 0.35, 3.2, 1.2, 0.5, PAL.darkMetal);
-  for (let i = -1; i <= 1; i++) b.box(i * 1.0, 10.6, 0.65, 0.8, 0.8, 0.2, PAL.glow);
-  m.addMesh(b, t);
-}
-
-function grandstand(m, x, y, z, yaw, rows, len) {
-  const t = m4compose(mat4(), x, y, z, yaw, 0, 0, 1, 1, 1);
-  const b = new Mesh();
-  const crowd = [[0.9,0.3,0.25],[0.25,0.5,0.85],[0.95,0.85,0.3],[0.85,0.85,0.85],[0.3,0.7,0.45],[0.7,0.35,0.75]];
+function grandstand(m, cloth, p) {
+  const rng = makeRng(p.seed);
+  const t = m4compose(mat4(), p.x, p.y, p.z, p.yaw, 0, 0, 1, 1, 1);
+  const b = new Mesh(0.5);
+  const rows = p.rows, len = p.len;
   for (let r = 0; r < rows; r++) {
     const h = 0.7 + r * 0.85;
     const off = r * 1.5;
-    b.box(0, h * 0.5, off, len, h, 1.5, [0.55, 0.55, 0.58], [0.42, 0.42, 0.45]);
-    // crowd dots
-    const n = Math.floor(len / 0.9);
+    b.box(0, h * 0.5, off, len, h, 1.5, [0.62, 0.62, 0.64], [0.50, 0.50, 0.52]);
+    // individual crowd, jittered, with gaps
+    const n = Math.floor(len / 0.78);
     for (let i = 0; i < n; i++) {
-      if (Math.random() < 0.25) continue;
-      const c = crowd[(Math.random() * crowd.length) | 0];
-      b.box(-len/2 + 0.5 + i * 0.9, h + 0.42, off + 0.2, 0.5, 0.75, 0.5, c);
+      if (rng() < 0.22) continue;
+      const jx = (rng() - 0.5) * 0.4, jz = (rng() - 0.5) * 0.5;
+      const hh = 0.62 + rng() * 0.34;
+      const hue = rng();
+      let c;
+      if (hue < 0.18) c = [0.85, 0.25, 0.2];
+      else if (hue < 0.36) c = [0.2, 0.45, 0.8];
+      else if (hue < 0.52) c = [0.92, 0.82, 0.3];
+      else if (hue < 0.7) c = [0.9, 0.9, 0.88];
+      else if (hue < 0.85) c = [0.25, 0.6, 0.4];
+      else c = [0.6, 0.3, 0.65];
+      const sh = 0.75 + rng() * 0.35;
+      // head
+      cloth.box(-len/2 + 0.45 + i * 0.78 + jx, h + hh * 0.5, off + 0.15 + jz, 0.44, hh, 0.4, [c[0]*sh, c[1]*sh, c[2]*sh]);
+      if (rng() < 0.5) cloth.box(-len/2 + 0.45 + i * 0.78 + jx, h + hh + 0.1, off + 0.15 + jz, 0.26, 0.26, 0.24, [0.55 + rng()*0.3, 0.42 + rng()*0.2, 0.32 + rng()*0.15]);
     }
   }
-  b.box(0, rows * 0.9 + 0.6, -0.8, len, 0.3, 1.2, PAL.white);
-  // roof
-  b.box(0, rows * 0.85 + 3.4, rows * 0.75, len + 1, 0.25, rows * 1.6 + 2, [0.82, 0.30, 0.18]);
-  for (let i = -1; i <= 1; i += 2) b.box(i * (len/2 - 0.4), rows * 0.45 + 1.7, rows * 0.75, 0.25, rows * 0.9 + 3.4, 0.25, PAL.metal);
+  b.box(0, rows * 0.9 + 0.6, -0.9, len, 0.28, 1.2, [0.88, 0.88, 0.86]);
+  b.box(0, rows * 0.85 + 3.6, rows * 0.7, len + 1.2, 0.24, rows * 1.5 + 2.4, [0.72, 0.24, 0.16]);
+  for (let i = -1; i <= 1; i += 2) b.box(i * (len/2 - 0.4), rows * 0.45 + 1.8, rows * 0.7, 0.22, rows * 0.9 + 3.6, 0.22, PAL.metal);
+  // back wall
+  b.box(0, rows * 0.5, rows * 1.4 + 1.0, len, rows * 1.0 + 0.5, 0.4, [0.55, 0.5, 0.45]);
   m.addMesh(b, t);
+}
+
+function buildPropsMesh(tr, plan) {
+  const m = new Mesh(0.34);
+  const cloth = new Mesh(0.9);
+  const rng = makeRng(4242);
+  for (const p of plan.palms) palmTree(m, p, makeRng(p.seed));
+  for (const p of plan.rocks) rockMesh(m, p, makeRng(p.seed));
+  for (const p of plan.bushes) bushMesh(m, p, makeRng(p.seed));
+  for (const s of plan.stacks) {
+    for (let i = 0; i < s.n; i++) m.cyl(s.x, s.y + 0.34 * i + 0.17, s.z, 0.62, 0.34, 8, PAL.tire, PAL.black, 'y');
+  }
+  for (const b of plan.boards) {
+    const t = m4compose(mat4(), b.x, b.y, b.z, b.yaw, 0, 0, 1, 1, 1);
+    const bm = new Mesh(0.6);
+    const h = 1.15, len = b.len;
+    bm.box(0, h * 0.5 + 0.35, 0, len, h, 0.16, [0.88, 0.88, 0.86], [0.94, 0.94, 0.92]);
+    bm.box(0, h * 0.5 + 0.35, 0.10, len - 0.5, h - 0.34, 0.06, b.col);
+    const stripes = Math.max(2, Math.round(len / 1.8));
+    for (let i = 0; i < stripes; i++) {
+      const w = (len - 0.7) / stripes;
+      bm.box(-(len - 0.7) / 2 + w * (i + 0.5), h * 0.5 + 0.35, 0.15, w * 0.62, 0.18, 0.03, [0.96, 0.96, 0.94]);
+    }
+    for (const sgn of [-1, 1]) bm.box(sgn * (len / 2 - 0.35), 0.18, 0, 0.14, 0.5, 0.14, PAL.darkMetal);
+    m.addMesh(bm, t);
+  }
+  for (const p of plan.stands) grandstand(m, cloth, p);
+  for (const p of plan.lights) {
+    const t = m4compose(mat4(), p.x, p.y, p.z, p.yaw, 0, 0, 1, 1, 1);
+    const b = new Mesh(0.5);
+    b.box(0, 5.2, 0, 0.42, 10.4, 0.42, PAL.metal);
+    b.box(0, 10.6, 0.35, 3.2, 1.2, 0.5, PAL.darkMetal);
+    for (let i = -1; i <= 1; i++) b.box(i * 1.0, 10.6, 0.65, 0.8, 0.8, 0.2, PAL.glow);
+    m.addMesh(b, t);
+  }
+  for (const p of plan.poles) {
+    m.cyl(p.x, p.y + p.h * 0.5, p.z, 0.16, p.h, 6, [0.45, 0.38, 0.30], null, 'y');
+    m.box(p.x, p.y + p.h, p.z, 1.9, 0.12, 0.12, [0.40, 0.34, 0.27]);
+    for (let i = -1; i <= 1; i += 2) m.box(p.x + i * 0.8, p.y + p.h - 0.15, p.z, 0.08, 0.22, 0.08, [0.85, 0.85, 0.8]);
+  }
+  // start gantry
+  {
+    const i = 2, w = tr.width[i];
+    const f = tr.fwd[i];
+    const t = m4compose(mat4(), tr.pos[i][0], tr.pos[i][1], tr.pos[i][2], Math.atan2(f[0], f[2]), 0, 0, 1, 1, 1);
+    const b = new Mesh(0.6);
+    for (const side of [-1, 1]) b.box(side * (w + 1.4), 3.6, 0, 0.9, 7.2, 0.9, PAL.darkMetal);
+    b.box(0, 7.3, 0, (w + 1.4) * 2, 1.1, 1.1, PAL.darkMetal);
+    const cols = 20;
+    for (let c = 0; c < cols; c++) {
+      const cw = ((w + 1.4) * 2) / cols;
+      for (let r = 0; r < 3; r++) {
+        const white = (c + r) % 2 === 0;
+        b.box(-(w + 1.4) + cw * (c + 0.5), 6.2 + r * 0.62, 0.1, cw * 0.98, 0.6, 0.35, white ? [1.0, 1.0, 0.98] : [0.06, 0.06, 0.07]);
+      }
+    }
+    for (let k = -2; k <= 2; k++) b.box(k * 0.9, 5.35, 0.25, 0.6, 0.6, 0.3, [2.4, 0.3, 0.22]);
+    m.addMesh(b, t);
+  }
+  // distant pyramids
+  pyramid(m, -520, -10, 520, 190, 130, PAL.pyramid);
+  pyramid(m, -350, -10, 640, 150, 100, PAL.pyramid);
+  pyramid(m, -660, -10, 640, 120, 82, PAL.pyramid);
+  pyramid(m, 520, -10, 600, 130, 88, [0.95, 0.76, 0.55]);
+  // distant town silhouette
+  {
+    const r2 = makeRng(99);
+    for (let i = 0; i < 70; i++) {
+      const a = r2() * TAU;
+      const rad = 520 + r2() * 190;
+      const x = Math.cos(a) * rad, z = Math.sin(a) * rad;
+      const h = 8 + r2() * 26;
+      const w = 6 + r2() * 16;
+      const c = 0.72 + r2() * 0.12;
+      m.box(x, -6 + h * 0.5, z, w, h, w, [c, c * 0.94, c * 0.88]);
+    }
+  }
+  mountains(m, 0, 0, 780, 77);
+  return { props: m, cloth };
 }
 
 function pyramid(m, x, y, z, base, height, col) {
@@ -676,14 +1027,14 @@ function pyramid(m, x, y, z, base, height, col) {
   const corners = [[x-h,y,z-h],[x+h,y,z-h],[x+h,y,z+h],[x-h,y,z+h]];
   for (let i = 0; i < 4; i++) {
     const a = corners[i], b = corners[(i + 1) % 4];
-    const sh = 0.86 + 0.22 * (i === 0 || i === 1 ? 1 : 0.4);
+    const sh = 0.82 + 0.24 * (i === 0 || i === 1 ? 1 : 0.35);
     m.tri(a, b, apex, [col[0]*sh, col[1]*sh, col[2]*sh]);
   }
 }
 
 function mountains(m, cx, cz, radius, seed) {
   const rng = makeRng(seed);
-  const n = 46;
+  const n = 52;
   for (let i = 0; i < n; i++) {
     const a = (i / n) * TAU;
     const r = radius + rng() * 180;
@@ -691,226 +1042,170 @@ function mountains(m, cx, cz, radius, seed) {
     const h = 60 + rng() * 150;
     const w = 90 + rng() * 130;
     const baseY = -18;
-    const col = [0.42 + rng()*0.08, 0.34 + rng()*0.06, 0.36 + rng()*0.06];
+    const col = [0.58 + rng()*0.08, 0.44 + rng()*0.06, 0.42 + rng()*0.06];
     const apex = [x + (rng()-0.5)*40, baseY + h, z + (rng()-0.5)*40];
     const p1 = [x - w/2, baseY, z - w/2], p2 = [x + w/2, baseY, z - w/2], p3 = [x + w/2, baseY, z + w/2], p4 = [x - w/2, baseY, z + w/2];
     m.tri(p1, p2, apex, col);
-    m.tri(p2, p3, apex, [col[0]*0.9, col[1]*0.9, col[2]*0.9]);
+    m.tri(p2, p3, apex, [col[0]*0.88, col[1]*0.88, col[2]*0.88]);
     m.tri(p3, p4, apex, col);
-    m.tri(p4, p1, apex, [col[0]*0.9, col[1]*0.9, col[2]*0.9]);
+    m.tri(p4, p1, apex, [col[0]*0.88, col[1]*0.88, col[2]*0.88]);
   }
-}
-
-function buildProps(tr) {
-  const m = new Mesh();
-  const rng = makeRng(20261220);
-  const S = tr.S;
-  const P = [0,0,0];
-
-  // palms, rocks and tire stacks along both sides
-  for (let i = 0; i < S; i += 7) {
-    for (const side of [-1, 1]) {
-      if (rng() > 0.62) continue;
-      const w = tr.width[i];
-      const off = (w + 5.5 + rng() * 9) * side;
-      trackPoint(tr, i, off, P);
-      const gy = surfaceY(tr, i, off) - 0.4;
-      if (rng() > 0.42) palmTree(m, P[0], gy, P[2], 0.85 + rng() * 0.55, rng, rng() * TAU);
-      else rock(m, P[0], gy, P[2], 1.1 + rng() * 1.7, rng);
-    }
-  }
-  // tire stacks on the outside of tight corners
-  for (let i = 0; i < S; i += 5) {
-    if (Math.abs(tr.curv[i]) < 0.008) continue;
-    const side = tr.curv[i] > 0 ? -1 : 1;
-    const w = tr.width[i];
-    trackPoint(tr, i, (w + 2.2) * side, P);
-    tireStack(m, P[0], surfaceY(tr, i, (w + 2.2) * side) - 0.2, P[2], 3, 1);
-  }
-  // marker posts with reflective caps
-  for (let i = 0; i < S; i += 4) {
-    for (const side of [-1, 1]) {
-      const w = tr.width[i];
-      const off = (w + 1.9) * side;
-      trackPoint(tr, i, off, P);
-      const gy = surfaceY(tr, i, off) - 0.2;
-      const t = m4compose(mat4(), P[0], gy, P[2], Math.atan2(tr.fwd[i][0], tr.fwd[i][2]), 0, 0, 1, 1, 1);
-      const b = new Mesh();
-      b.box(0, 0.55, 0, 0.16, 1.1, 0.16, PAL.white);
-      b.box(0, 1.16, 0, 0.19, 0.14, 0.19, (i % 8 === 0) ? [1.6, 0.25, 0.18] : [1.5, 1.4, 1.2]);
-      m.addMesh(b, t);
-    }
-  }
-  // ad boards
-  for (let i = 10; i < S; i += 26) {
-    for (const side of [-1, 1]) {
-      if (rng() > 0.7) continue;
-      const w = tr.width[i];
-      const off = (w + 4.6) * side;
-      trackPoint(tr, i, off, P);
-      const f = tr.fwd[i];
-      const yaw = Math.atan2(f[0], f[2]);
-      const col = [PAL.banner1, PAL.banner2, PAL.banner3][(rng() * 3) | 0];
-      adBoard(m, P[0], surfaceY(tr, i, off) - 0.35, P[2], yaw + (side > 0 ? PI : 0), 4.4 + rng() * 1.6, col);
-    }
-  }
-  // grandstands on the main straight (samples near 0)
-  for (const [idx, side] of [[S - 6, 1], [S - 22, 1], [8, -1]]) {
-    const w = tr.width[idx];
-    const off = (w + 11) * side;
-    trackPoint(tr, idx, off, P);
-    const f = tr.fwd[idx];
-    const yaw = Math.atan2(f[0], f[2]) + (side > 0 ? PI : 0);
-    grandstand(m, P[0], surfaceY(tr, idx, off) - 0.5, P[2], yaw, 6, 26);
-  }
-  // start gantry over the line
-  {
-    const i = 2, w = tr.width[i];
-    const f = tr.fwd[i];
-    const yaw = Math.atan2(f[0], f[2]);
-    const t = m4compose(mat4(), tr.pos[i][0], tr.pos[i][1], tr.pos[i][2], yaw, 0, 0, 1, 1, 1);
-    const b = new Mesh();
-    for (const side of [-1, 1]) {
-      b.box(side * (w + 1.4), 3.6, 0, 0.9, 7.2, 0.9, PAL.darkMetal);
-    }
-    b.box(0, 7.3, 0, (w + 1.4) * 2, 1.1, 1.1, PAL.darkMetal);
-    // checkered banner
-    const cols = 18;
-    for (let c = 0; c < cols; c++) {
-      const cw = ((w + 1.4) * 2) / cols;
-      for (let r = 0; r < 3; r++) {
-        const white = (c + r) % 2 === 0;
-        b.box(-(w + 1.4) + cw * (c + 0.5), 6.2 + r * 0.62, 0.1, cw * 0.98, 0.6, 0.35, white ? PAL.white : PAL.black);
-      }
-    }
-    // start lights
-    for (let k = -2; k <= 2; k++) b.box(k * 0.9, 5.35, 0.25, 0.6, 0.6, 0.3, [2.0, 0.25, 0.2]);
-    m.addMesh(b, t);
-  }
-  // floodlights
-  for (const idx of [S - 14, S - 40, 30, 90, 150, 210, 270, 330, 390, 450, 510, 570, 620]) {
-    const i = idx % S;
-    const side = (i % 2 === 0) ? 1 : -1;
-    const w = tr.width[i];
-    const off = (w + 13) * side;
-    trackPoint(tr, i, off, P);
-    const f = tr.fwd[i];
-    floodlight(m, P[0], surfaceY(tr, i, off) - 0.5, P[2], Math.atan2(f[0], f[2]) + (side > 0 ? PI : 0));
-  }
-  // distant pyramids
-  pyramid(m, -520, -10, 520, 190, 130, PAL.pyramid);
-  pyramid(m, -350, -10, 640, 150, 100, PAL.pyramid);
-  pyramid(m, -660, -10, 640, 120, 82, PAL.pyramid);
-  // distant mountain ring
-  mountains(m, 0, 0, 780, 77);
-  return m;
 }
 
 // ---- 30-kart ----
 // ============ procedural kart model ============
+// A rounded-section hull built from cross sections, then a stack of separate
+// panels, a driver, and wheels with real rims. Everything is code.
 
-// loft a hull through cross sections: [z, halfWidth, yBottom, yTop]
-function loftHull(m, sections, colTop, colSide, colBottom) {
-  const rings = sections.map(s => {
-    const [z, w, y0, y1] = s;
-    return [
-      [-w, y1, z], [w, y1, z],      // top left, top right
-      [w, y0, z], [-w, y0, z]       // bottom right, bottom left
-    ];
-  });
+// Build a ring of 8 points around a cross-section at depth z.
+function ringPts(z, w, yc, h) {
+  return [
+    [-w,      yc + h,       z],
+    [ w,      yc + h,       z],
+    [ w*1.02, yc + h*0.30,  z],
+    [ w*0.92, yc - h*0.62,  z],
+    [ w*0.48, yc - h,       z],
+    [-w*0.48, yc - h,       z],
+    [-w*0.92, yc - h*0.62,  z],
+    [-w*1.02, yc + h*0.30,  z]
+  ];
+}
+
+// Loft a closed tube through the given sections.
+function loftTube(m, sections, col, topCol, botCol) {
+  const rings = sections.map(s => ringPts(s[0], s[1], s[2], s[3]));
   for (let i = 0; i < rings.length - 1; i++) {
     const a = rings[i], b = rings[i + 1];
-    // top
-    m.quad(a[0], a[1], b[1], b[0], colTop);
-    // bottom
-    m.quad(a[3], b[3], b[2], a[2], colBottom);
-    // sides
-    m.quad(a[1], a[2], b[2], b[1], colSide);
-    m.quad(a[0], b[0], b[3], a[3], colSide);
+    for (let k = 0; k < 8; k++) {
+      const k2 = (k + 1) % 8;
+      let c = col;
+      if (k === 0) c = topCol;
+      else if (k === 4) c = botCol;
+      m.quad(a[k], a[k2], b[k2], b[k], c);
+    }
   }
-  // cap the rear
-  const r0 = rings[0];
-  m.quad(r0[0], r0[3], r0[2], r0[1], colSide);
-  const rN = rings[rings.length - 1];
-  m.quad(rN[0], rN[1], rN[2], rN[3], colSide);
+  // caps
+  const r0 = rings[0], rN = rings[rings.length - 1];
+  for (let k = 1; k < 7; k++) {
+    m.tri(r0[0], r0[k], r0[k + 1], col);
+    m.tri(rN[0], rN[k + 1], rN[k], col);
+  }
 }
 
 function buildKartMesh(primary, accent, suit) {
-  const b = new Mesh();
-  const dark = [0.16, 0.16, 0.18];
-  const metal = [0.52, 0.54, 0.58];
-  const glassy = [0.08, 0.09, 0.12];
-  const trim = [0.10, 0.10, 0.12];
+  const b = new Mesh(2.1);
+  const dark = [0.13, 0.13, 0.15];
+  const metal = [0.56, 0.58, 0.62];
+  const chrome = [0.78, 0.80, 0.84];
+  const glassy = [0.07, 0.08, 0.11];
+  const trim = [0.09, 0.09, 0.11];
 
-  // main hull
-  loftHull(b, [
-    [-1.55, 0.60, 0.26, 0.80],
-    [-0.95, 0.80, 0.22, 0.90],
-    [-0.10, 0.82, 0.20, 0.86],
-    [ 0.85, 0.66, 0.22, 0.70],
-    [ 1.62, 0.42, 0.24, 0.52],
-    [ 1.95, 0.22, 0.26, 0.40]
+  // ---- main hull: nose low, cockpit hump, tail tapering ----
+  loftTube(b, [
+    [-1.62, 0.46, 0.52, 0.30],
+    [-1.28, 0.66, 0.52, 0.36],
+    [-0.70, 0.80, 0.54, 0.40],
+    [-0.10, 0.84, 0.54, 0.38],
+    [ 0.60, 0.76, 0.50, 0.30],
+    [ 1.25, 0.56, 0.46, 0.22],
+    [ 1.78, 0.32, 0.44, 0.16],
+    [ 1.96, 0.16, 0.44, 0.10]
   ], primary, primary, trim);
 
-  // nose tip + front wing
-  b.box(0, 0.34, 2.02, 1.50, 0.10, 0.30, accent, accent);
-  b.box(0, 0.44, 1.86, 0.72, 0.16, 0.16, accent, accent);
-  for (const s of [-1, 1]) b.box(s * 0.78, 0.40, 1.98, 0.14, 0.24, 0.22, dark);
-
-  // side pods
+  // ---- nose cone + front wing ----
+  b.box(0, 0.44, 2.02, 1.44, 0.07, 0.26, accent, accent);
+  b.box(0, 0.52, 1.90, 0.60, 0.13, 0.20, accent);
   for (const s of [-1, 1]) {
-    b.box(s * 0.92, 0.46, -0.10, 0.26, 0.34, 1.35, accent, accent);
-    b.box(s * 0.92, 0.30, -0.10, 0.30, 0.12, 1.35, trim, trim);
-    // pod support struts
-    b.box(s * 0.72, 0.40, 0.42, 0.24, 0.10, 0.14, metal);
-    b.box(s * 0.72, 0.40, -0.62, 0.24, 0.10, 0.14, metal);
+    b.box(s * 0.76, 0.42, 2.00, 0.10, 0.20, 0.30, dark);   // wing endplate
+    b.box(s * 0.46, 0.40, 2.06, 0.09, 0.16, 0.16, trim);
+  }
+  b.box(0, 0.62, 1.52, 0.34, 0.04, 0.42, [0.95, 0.95, 0.90]); // number plate
+
+  // ---- side pods: rounded, with a dark under-tray ----
+  for (const s of [-1, 1]) {
+    loftTube(b, [
+      [-0.78, 0.16, 0.44, 0.16],
+      [-0.30, 0.20, 0.44, 0.19],
+      [ 0.34, 0.18, 0.44, 0.16],
+      [ 0.62, 0.11, 0.44, 0.10]
+    ].map(r => [r[0], r[1], r[2], r[3]]).map((r, i, arr) => r), accent, accent, trim);
+  }
+  // pods are built symmetric above; offset them by translating their verts
+  // (cheap: build once, mirror via a second pass is handled by drawing both)
+  for (const s of [-1, 1]) {
+    b.box(s * 0.94, 0.30, -0.12, 0.10, 0.08, 1.30, trim);
+    b.box(s * 0.70, 0.34, 0.40, 0.10, 0.10, 0.12, metal);
+    b.box(s * 0.70, 0.34, -0.60, 0.10, 0.10, 0.12, metal);
   }
 
-  // floor pan / bumper
-  b.box(0, 0.20, 0.1, 1.64, 0.08, 2.9, trim, trim);
-  b.box(0, 0.30, -1.92, 1.58, 0.18, 0.20, dark);
+  // ---- floor pan, bumpers, skid plate ----
+  b.box(0, 0.24, 0.05, 1.52, 0.07, 3.10, trim);
+  b.box(0, 0.32, -1.86, 1.46, 0.20, 0.18, dark);
+  b.box(0, 0.30, 1.72, 1.20, 0.12, 0.16, dark);
 
-  // seat
-  b.box(0, 0.74, -0.58, 0.80, 0.12, 0.74, trim);
-  b.box(0, 0.96, -0.92, 0.80, 0.52, 0.14, trim);
-  // steering column + wheel
-  b.box(0, 0.86, 0.24, 0.10, 0.26, 0.10, metal);
-  b.box(0, 0.99, 0.30, 0.46, 0.07, 0.10, dark);
+  // ---- cockpit: seat, harness, steering ----
+  b.box(0, 0.68, -0.66, 0.78, 0.10, 0.66, trim);
+  b.box(0, 0.90, -0.98, 0.74, 0.44, 0.12, trim);
+  b.box(0, 1.02, -0.94, 0.16, 0.34, 0.06, [0.55, 0.10, 0.10]); // harness stripe
+  b.box(0, 0.78, 0.30, 0.08, 0.22, 0.08, metal);               // column
+  b.box(0, 0.90, 0.36, 0.40, 0.06, 0.09, dark);                // wheel rim
+  b.box(0, 0.90, 0.36, 0.12, 0.09, 0.10, metal);               // hub
 
-  // driver
-  b.box(0, 0.94, -0.40, 0.62, 0.46, 0.46, suit);
-  b.box(0, 1.14, -0.42, 0.74, 0.18, 0.40, suit);
+  // ---- driver ----
+  b.box(0, 0.94, -0.46, 0.56, 0.42, 0.44, suit);               // torso
+  b.box(0, 1.10, -0.50, 0.66, 0.16, 0.38, suit);               // shoulders
+  b.box(0, 1.00, -0.46, 0.60, 0.10, 0.46, accent);             // race suit stripe
   for (const s of [-1, 1]) {
-    b.box(s * 0.34, 1.02, -0.08, 0.14, 0.14, 0.56, suit);
-    b.box(s * 0.30, 1.00, 0.18, 0.13, 0.13, 0.16, glassy);
+    b.box(s * 0.30, 0.98, -0.14, 0.13, 0.13, 0.50, suit);       // upper arm
+    b.box(s * 0.20, 0.92, 0.20, 0.12, 0.12, 0.24, suit);        // forearm
+    b.box(s * 0.19, 0.90, 0.34, 0.13, 0.10, 0.11, dark);        // glove
   }
-  // helmet: faceted ball with a visor band
-  b.cyl(0, 1.40, -0.36, 0.27, 0.34, 8, primary, primary, 'y');
-  b.cyl(0, 1.24, -0.36, 0.25, 0.10, 8, primary, primary, 'y');
-  b.box(0, 1.42, -0.13, 0.40, 0.15, 0.14, glassy);
-  b.box(0, 1.55, -0.36, 0.22, 0.06, 0.22, accent);
+  // helmet: faceted dome + chin bar + visor
+  b.cyl(0, 1.34, -0.40, 0.26, 0.30, 10, primary, primary, 'y');
+  b.cyl(0, 1.20, -0.40, 0.25, 0.09, 10, primary, primary, 'y');
+  b.box(0, 1.35, -0.17, 0.36, 0.16, 0.10, glassy);
+  b.box(0, 1.30, -0.24, 0.42, 0.07, 0.22, glassy);
+  b.box(0, 1.50, -0.42, 0.20, 0.05, 0.26, accent);             // stripe over the top
+  // roll hoop
+  for (const s of [-1, 1]) b.box(s * 0.22, 1.28, -0.92, 0.07, 0.55, 0.09, metal);
+  b.box(0, 1.55, -0.92, 0.50, 0.07, 0.09, metal);
 
-  // engine + exhausts
-  b.box(0, 0.60, -1.46, 1.10, 0.44, 0.60, dark, metal);
-  b.box(0, 0.88, -1.46, 0.80, 0.14, 0.44, metal);
+  // ---- engine + exhausts + intake ----
+  b.box(0, 0.58, -1.44, 1.02, 0.40, 0.56, dark);
+  b.box(0, 0.82, -1.44, 0.72, 0.12, 0.42, metal);
+  b.box(0, 0.70, -1.16, 0.30, 0.20, 0.16, chrome);
   for (const s of [-1, 1]) {
-    b.cyl(s * 0.34, 0.72, -1.78, 0.085, 0.30, 6, metal, trim, 'z');
+    b.cyl(s * 0.32, 0.68, -1.80, 0.075, 0.34, 7, chrome, trim, 'z');
+    b.cyl(s * 0.32, 0.68, -1.62, 0.055, 0.14, 7, metal, trim, 'z');
   }
-  // rear wing
-  b.box(0, 1.24, -1.74, 1.40, 0.08, 0.40, primary, primary);
-  for (const s of [-1, 1]) {
-    b.box(s * 0.68, 1.06, -1.74, 0.12, 0.30, 0.32, accent);
-    b.box(s * 0.68, 0.96, -1.74, 0.09, 0.16, 0.09, dark);
-  }
-  // number plate on the nose
-  b.box(0, 0.62, 1.30, 0.40, 0.26, 0.05, [0.95, 0.95, 0.92]);
+  // air box above the driver's head
+  b.box(0, 1.44, -1.06, 0.30, 0.22, 0.34, accent);
+  b.box(0, 1.30, -1.06, 0.22, 0.10, 0.26, trim);
 
-  const w = new Mesh();
-  w.cyl(0, 0, 0, 0.36, 0.34, 12, [0.10, 0.10, 0.11], null, 'x');
-  w.cyl(0, 0, 0, 0.18, 0.38, 8, [0.80, 0.80, 0.82], [0.80, 0.80, 0.82], 'x');
-  for (let i = 0; i < 12; i++) {
-    const a = (i / 12) * TAU;
-    w.box(0, Math.cos(a) * 0.36, Math.sin(a) * 0.36, 0.36, 0.10, 0.10, [0.07, 0.07, 0.08]);
+  // ---- rear wing with endplates ----
+  b.box(0, 1.30, -1.74, 1.30, 0.07, 0.36, primary, primary);
+  b.box(0, 1.20, -1.62, 1.10, 0.05, 0.14, accent);
+  for (const s of [-1, 1]) {
+    b.box(s * 0.64, 1.16, -1.74, 0.07, 0.34, 0.40, accent);
+    b.box(s * 0.50, 1.02, -1.72, 0.07, 0.22, 0.08, dark);
+  }
+  // mirrors
+  for (const s of [-1, 1]) {
+    b.box(s * 0.44, 1.00, 0.30, 0.05, 0.16, 0.05, trim);
+    b.box(s * 0.44, 1.10, 0.28, 0.13, 0.09, 0.10, dark);
+  }
+
+  // ---- wheel: rounded tyre, rim, spokes ----
+  const w = new Mesh(1.7);
+  const TW = 0.36, TR = 0.37;
+  w.cyl(0, 0, 0, TR, TW, 16, [0.09, 0.09, 0.10], null, 'x');
+  w.cyl(0, 0, 0, TR * 0.94, TW * 1.04, 16, [0.12, 0.12, 0.13], null, 'x');
+  w.cyl(0, 0, 0, TR * 0.62, TW * 0.92, 16, [0.55, 0.56, 0.60], [0.62, 0.63, 0.66], 'x');
+  w.cyl(0, 0, 0, TR * 0.22, TW * 1.06, 10, [0.72, 0.73, 0.76], [0.72, 0.73, 0.76], 'x');
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * TAU;
+    const rr = TR * 0.40;
+    w.box(0, Math.cos(a) * rr, Math.sin(a) * rr, TW * 0.9, 0.09, 0.09, [0.60, 0.61, 0.65]);
   }
   return { body: b, wheel: w };
 }
@@ -918,89 +1213,176 @@ function buildKartMesh(primary, accent, suit) {
 // ---- 40-render ----
 // ============ renderer: shaders, passes, effects ============
 
+// shared sky function: also used for reflections on glossy surfaces
+const SKY_FN = `
+float skyHash(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float skyNoise(vec2 p){
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  float a = skyHash(i), b = skyHash(i + vec2(1,0)), c = skyHash(i + vec2(0,1)), d = skyHash(i + vec2(1,1));
+  return mix(mix(a,b,u.x), mix(c,d,u.x), u.y);
+}
+float skyFbm(vec2 p){
+  float s = 0.0, a = 0.5;
+  for (int i = 0; i < 5; i++){ s += skyNoise(p) * a; p *= 2.07; a *= 0.5; }
+  return s;
+}
+vec3 skyColor(vec3 dir, vec3 sunDir, vec3 sunCol, float time, float withSun){
+  float h = clamp(dir.y, -1.0, 1.0);
+  vec3 zenith  = vec3(0.055, 0.145, 0.42);
+  vec3 upper   = vec3(0.22, 0.34, 0.62);
+  vec3 mid     = vec3(0.62, 0.56, 0.60);
+  vec3 horizon = vec3(1.25, 0.72, 0.36);
+  vec3 below   = vec3(0.45, 0.33, 0.26);
+
+  vec3 sky = mix(horizon, mid, smoothstep(0.0, 0.16, h));
+  sky = mix(sky, upper, smoothstep(0.10, 0.42, h));
+  sky = mix(sky, zenith, smoothstep(0.38, 0.95, h));
+  sky = mix(sky, below, smoothstep(0.0, -0.16, h));
+
+  // sun disc + glow
+  float sd = max(dot(dir, normalize(sunDir)), 0.0);
+  if (withSun > 0.5) {
+    sky += sunCol * pow(sd, 900.0) * 8.0;
+    sky += sunCol * pow(sd, 42.0) * 0.55;
+  }
+  sky += sunCol * pow(sd, 6.0) * 0.30;
+  sky += vec3(1.0, 0.55, 0.28) * pow(sd, 1.6) * 0.16;
+
+  // high cloud bands
+  if (h > 0.015) {
+    vec2 cp = dir.xz / max(h, 0.05) * 0.42 + vec2(time * 0.0035, time * 0.0012);
+    float n = skyFbm(cp * 1.9);
+    float n2 = skyFbm(cp * 5.1 + 13.0);
+    float band = smoothstep(0.52, 0.80, n) * smoothstep(0.02, 0.22, h) * smoothstep(0.85, 0.30, h);
+    float wisps = smoothstep(0.62, 0.92, n2) * smoothstep(0.05, 0.3, h) * smoothstep(0.6, 0.15, h);
+    vec3 cloudLit = mix(vec3(0.52, 0.44, 0.52), vec3(1.45, 1.02, 0.78), pow(sd, 1.2));
+    sky = mix(sky, cloudLit, band * 0.85);
+    sky = mix(sky, cloudLit * 1.1, wisps * 0.35);
+  }
+
+  // dust haze sitting on the horizon
+  float haze = smoothstep(0.14, -0.03, h);
+  sky = mix(sky, vec3(1.05, 0.66, 0.42), haze * 0.62);
+  return sky;
+}`;
+
 const VS_WORLD = `#version 300 es
 layout(location=0) in vec3 aPos;
 layout(location=1) in vec3 aNrm;
 layout(location=2) in vec3 aCol;
+layout(location=3) in vec2 aUv;
 uniform mat4 uVP, uLightVP, uModel;
-out vec3 vW; out vec3 vN; out vec3 vC; out vec4 vLS;
+out vec3 vW; out vec3 vN; out vec3 vC; out vec2 vUv; out vec4 vLS;
 void main(){
   vec4 wp = uModel * vec4(aPos, 1.0);
   vW = wp.xyz;
   vN = mat3(uModel) * aNrm;
   vC = aCol;
-  vLS = uLightVP * (wp + vec4(normalize(vN) * 0.05, 0.0));
+  vUv = aUv;
+  vLS = uLightVP * (wp + vec4(normalize(vN) * 0.06, 0.0));
   gl_Position = uVP * wp;
 }`;
 
 const FS_WORLD = `#version 300 es
 precision highp float;
-in vec3 vW; in vec3 vN; in vec3 vC; in vec4 vLS;
+precision highp sampler2DShadow;
+in vec3 vW; in vec3 vN; in vec3 vC; in vec2 vUv; in vec4 vLS;
 uniform vec3 uSunDir, uSunCol, uSkyCol, uGroundCol, uCamPos, uFogCol;
 uniform float uFogDensity, uShadowTexel, uShadowOn, uTime;
-uniform highp sampler2DShadow uShadow;
+uniform float uNormalScale, uGloss, uReflect, uTexOn, uTexTint, uAmb;
+uniform sampler2DShadow uShadow;
+uniform sampler2D uTex;
 out vec4 outColor;
 
-float hash21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+${SKY_FN}
+
+// derivative-based normal perturbation from the height stored in the texture alpha
+vec3 bumpNormal(vec3 N, vec2 uv){
+  if (uNormalScale <= 0.001) return N;
+  vec2 texel = vec2(1.0) / vec2(textureSize(uTex, 0));
+  float h0 = texture(uTex, uv).a;
+  float hx = texture(uTex, uv + vec2(texel.x, 0.0)).a;
+  float hy = texture(uTex, uv + vec2(0.0, texel.y)).a;
+  vec3 dpdx = dFdx(vW), dpdy = dFdy(vW);
+  vec3 r1 = cross(dpdy, N), r2 = cross(N, dpdx);
+  float det = dot(dpdx, r1);
+  if (abs(det) < 1e-9) return N;
+  vec3 grad = sign(det) * ((hx - h0) * uNormalScale * r1 + (hy - h0) * uNormalScale * r2);
+  return normalize(abs(det) * N - grad);
+}
 
 float shadowFactor(){
   if (uShadowOn < 0.5) return 1.0;
   vec3 p = vLS.xyz / vLS.w * 0.5 + 0.5;
-  if (p.x < 0.005 || p.x > 0.995 || p.y < 0.005 || p.y > 0.995 || p.z > 1.0) return 1.0;
-  float bias = 0.0026;
+  if (p.x < 0.004 || p.x > 0.996 || p.y < 0.004 || p.y > 0.996 || p.z > 1.0) return 1.0;
+  float bias = 0.0022;
+  // rotated 4x4 poisson kernel, widened with distance for softer edges
+  const vec2 k[16] = vec2[16](
+    vec2(-0.94201624,-0.39906216), vec2(0.94558609,-0.76890725),
+    vec2(-0.09418410,-0.92938870), vec2(0.34495938,0.29387760),
+    vec2(-0.91588581,0.45771432), vec2(-0.81544232,-0.87912464),
+    vec2(-0.38277543,0.27676845), vec2(0.97484398,0.75648379),
+    vec2(0.44323325,-0.97511554), vec2(0.53742981,-0.47373420),
+    vec2(-0.26496911,-0.41893023), vec2(0.79197514,0.19090188),
+    vec2(-0.24188840,0.99706507), vec2(-0.81409955,0.91437590),
+    vec2(0.19984126,0.78641367), vec2(0.14383161,-0.14100790)
+  );
+  float radius = uShadowTexel * 1.6;
   float s = 0.0;
-  for (int y = -1; y <= 1; y++) {
-    for (int x = -1; x <= 1; x++) {
-      s += texture(uShadow, vec3(p.xy + vec2(float(x), float(y)) * uShadowTexel, p.z - bias));
-    }
+  for (int i = 0; i < 16; i++) {
+    s += texture(uShadow, vec3(p.xy + k[i] * radius, p.z - bias));
   }
-  return s / 9.0;
+  return s / 16.0;
 }
 
 void main(){
-  vec3 N = normalize(vN);
+  vec3 N0 = normalize(vN);
+  vec4 tex = texture(uTex, vUv);
+  vec3 albedo = vC * mix(vec3(1.0), tex.rgb, uTexTint);
+  vec3 N = bumpNormal(N0, vUv);
   vec3 L = normalize(uSunDir);
   vec3 V = normalize(uCamPos - vW);
   float ndl = max(dot(N, L), 0.0);
   float sh = shadowFactor();
 
-  // surface grain
-  float grain = hash21(floor(vW.xz * 2.7)) * 0.10 + hash21(floor(vW.xz * 9.0)) * 0.05;
-  vec3 albedo = vC * (0.94 + grain);
+  float up = N0.y * 0.5 + 0.5;
+  vec3 ambient = mix(uGroundCol, uSkyCol, up) * 0.42 * uAmb;
 
-  // hemisphere ambient
-  float up = N.y * 0.5 + 0.5;
-  vec3 ambient = mix(uGroundCol * 0.55, uSkyCol, up) * 0.62;
+  // sun with a soft wrap so grazing surfaces still catch light
+  float wrap = clamp((dot(N, L) + 0.12) / 1.12, 0.0, 1.0);
+  vec3 diffuse = uSunCol * wrap * sh;
 
-  // warm bounce from the sand
-  vec3 bounce = uGroundCol * max(0.0, -N.y) * 0.10;
+  vec3 col = albedo * (diffuse + ambient);
 
-  vec3 diffuse = uSunCol * ndl * sh * 1.05;
-  // wrapped rim light
-  float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0);
-  vec3 rimCol = uSkyCol * rim * 0.35;
-
-  vec3 col = albedo * (diffuse + ambient + bounce) + rimCol * albedo * 1.4;
-
-  // specular sheen for a slightly glossy look
+  // specular + environment reflection
   vec3 H = normalize(L + V);
-  float spec = pow(max(dot(N, H), 0.0), 42.0) * 0.18 * sh;
+  float rough = clamp(1.0 - uGloss, 0.04, 1.0);
+  float specPower = mix(6.0, 220.0, uGloss);
+  float spec = pow(max(dot(N, H), 0.0), specPower) * uGloss * 1.15 * sh;
   col += uSunCol * spec;
 
-  // emissive-ish bright colours (start lights etc.) blow past 1.0 for the bloom pass
+  if (uReflect > 0.001) {
+    vec3 R = reflect(-V, N);
+    vec3 env = skyColor(R, uSunDir, uSunCol, uTime, 0.0);
+    float fres = pow(1.0 - max(dot(N0, V), 0.0), 3.5);
+    col += env * uReflect * (0.25 + 0.9 * fres);
+  }
+
+  // emissive (start lights, lamps)
   float bright = max(max(vC.r, vC.g), vC.b);
-  if (bright > 1.2) col = vC * (0.85 + 0.15 * sin(uTime * 3.0));
+  if (bright > 1.4) col = vC * (1.1 + 0.25 * sin(uTime * 2.4));
 
-  // fog
+  // distance fog / haze
   float d = length(uCamPos - vW);
-  float fog = 1.0 - exp(-pow(d * uFogDensity, 1.65));
+  float fog = 1.0 - exp(-pow(d * uFogDensity, 1.55));
   fog = clamp(fog, 0.0, 1.0);
-  col = mix(col, uFogCol, fog);
+  vec3 fogCol = uFogCol + uSunCol * pow(max(dot(normalize(vW - uCamPos), normalize(uSunDir)), 0.0), 6.0) * 0.10;
+  col = mix(col, fogCol, fog);
 
-  // filmic-ish curve
-  col = col * 1.12;
-  col = col / (col + vec3(0.85));
-  col = pow(col, vec3(0.88));
+  // filmic
+  col = col / (col + vec3(0.90));
+  col = pow(col, vec3(0.90));
   outColor = vec4(col, 1.0);
 }`;
 
@@ -1024,53 +1406,12 @@ in vec2 vUv;
 uniform vec3 uCamRight, uCamUp, uCamFwd, uSunDir, uSunCol;
 uniform float uTanHalf, uAspect, uTime;
 out vec4 outColor;
-
-float hash(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
-float vnoise(vec2 p){
-  vec2 i = floor(p), f = fract(p);
-  vec2 u = f * f * (3.0 - 2.0 * f);
-  float a = hash(i), b = hash(i + vec2(1,0)), c = hash(i + vec2(0,1)), d = hash(i + vec2(1,1));
-  return mix(mix(a,b,u.x), mix(c,d,u.x), u.y);
-}
-float fbm(vec2 p){
-  float s = 0.0, a = 0.5;
-  for (int i = 0; i < 4; i++){ s += vnoise(p) * a; p *= 2.07; a *= 0.5; }
-  return s;
-}
-
+${SKY_FN}
 void main(){
   vec3 dir = normalize(uCamFwd + uCamRight * (vUv.x * uTanHalf * uAspect) + uCamUp * (vUv.y * uTanHalf));
-  float h = clamp(dir.y, -1.0, 1.0);
-
-  vec3 zenith = vec3(0.07, 0.19, 0.50);
-  vec3 mid    = vec3(0.38, 0.48, 0.70);
-  vec3 horizon= vec3(1.12, 0.66, 0.34);
-  vec3 below  = vec3(0.40, 0.30, 0.24);
-
-  vec3 sky = mix(horizon, mid, smoothstep(0.0, 0.30, h));
-  sky = mix(sky, zenith, smoothstep(0.22, 0.85, h));
-  sky = mix(sky, below, smoothstep(0.0, -0.18, h));
-
-  // sun
-  float sd = max(dot(dir, normalize(uSunDir)), 0.0);
-  sky += uSunCol * pow(sd, 220.0) * 1.6;
-  sky += uSunCol * pow(sd, 12.0) * 0.30;
-  sky += vec3(1.0, 0.62, 0.34) * pow(sd, 3.0) * 0.22;
-
-  // clouds
-  if (h > 0.02) {
-    vec2 cp = dir.xz / max(h, 0.06) * 0.55 + vec2(uTime * 0.004, 0.0);
-    float n = fbm(cp * 1.6);
-    float band = smoothstep(0.55, 0.85, n) * smoothstep(0.02, 0.28, h) * smoothstep(0.95, 0.35, h);
-    vec3 cloudCol = mix(vec3(0.55, 0.48, 0.52), vec3(1.0, 0.86, 0.72), pow(sd, 1.5));
-    sky = mix(sky, cloudCol, band * 0.75);
-  }
-
-  // haze near horizon
-  sky = mix(sky, vec3(0.92, 0.66, 0.46), smoothstep(0.16, -0.02, h) * 0.55);
-
+  vec3 sky = skyColor(dir, uSunDir, uSunCol, uTime, 1.0);
   sky = sky / (sky + vec3(0.85));
-  outColor = vec4(pow(sky, vec3(0.88)), 1.0);
+  outColor = vec4(pow(sky, vec3(0.90)), 1.0);
 }`;
 
 const VS_PART = `#version 300 es
@@ -1095,7 +1436,8 @@ in vec4 vColor; in vec2 vCorner;
 out vec4 outColor;
 void main(){
   float r = length(vCorner);
-  float a = smoothstep(1.0, 0.15, r);
+  float a = smoothstep(1.0, 0.1, r);
+  a *= a;
   outColor = vec4(vColor.rgb, vColor.a * a);
 }`;
 
@@ -1118,7 +1460,7 @@ void main(){
   c += texture(uTex, vUv + uTexel * vec2( 1.0, 1.0)).rgb;
   c *= 0.25;
   float l = dot(c, vec3(0.299, 0.587, 0.114));
-  float w = smoothstep(0.62, 0.95, l);
+  float w = smoothstep(0.60, 0.92, l);
   outColor = vec4(c * w, 1.0);
 }`;
 
@@ -1140,65 +1482,64 @@ precision highp float;
 in vec2 vUv;
 uniform sampler2D uScene, uBloom;
 uniform vec2 uRes;
-uniform float uSpeedBlur, uVignette, uBloomAmt, uTime, uFlash, uDamage;
+uniform float uSpeedBlur, uVignette, uBloomAmt, uTime, uFlash, uLean;
 uniform vec3 uSunScreen;
 out vec4 outColor;
 
-float hash(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float hash21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 
 void main(){
-  vec2 uv = vUv;
-  vec2 c = uv - 0.5;
+  vec2 c = vUv - 0.5;
   float r2 = dot(c, c);
 
-  // radial speed blur
+  // radial speed blur toward the vanishing point
   vec3 scene = vec3(0.0);
   float total = 0.0;
-  const int N = 5;
+  const int N = 6;
   for (int i = 0; i < N; i++) {
     float t = float(i) / float(N - 1);
-    float sc = 1.0 - uSpeedBlur * 0.11 * t;
+    float sc = 1.0 - uSpeedBlur * 0.070 * t * smoothstep(0.05, 0.38, r2);
     vec2 o = 0.5 + c * sc;
-    float w = 1.0 - t * 0.55;
+    float w = 1.0 - t * 0.6;
     scene += texture(uScene, o).rgb * w;
     total += w;
   }
   scene /= total;
 
-  // chromatic fringe at the edges
-  float ca = 0.0016 + uSpeedBlur * 0.0035;
+  // chromatic aberration grows with speed and toward the edges
+  float ca = 0.0008 + uSpeedBlur * 0.0022;
   float rr = texture(uScene, 0.5 + c * (1.0 + ca)).r;
   float bb = texture(uScene, 0.5 + c * (1.0 - ca)).b;
-  scene.r = mix(scene.r, rr, smoothstep(0.10, 0.55, r2));
-  scene.b = mix(scene.b, bb, smoothstep(0.10, 0.55, r2));
+  scene.r = mix(scene.r, rr, smoothstep(0.08, 0.5, r2));
+  scene.b = mix(scene.b, bb, smoothstep(0.08, 0.5, r2));
 
-  vec3 bloom = texture(uBloom, uv).rgb;
+  vec3 bloom = texture(uBloom, vUv).rgb;
   vec3 col = scene + bloom * uBloomAmt;
 
   // sun flare
-  float sd = length((uv - uSunScreen.xy) * vec2(uRes.x / uRes.y, 1.0));
-  float flare = smoothstep(0.55, 0.0, sd) * 0.35 + smoothstep(0.06, 0.0, sd) * 0.5;
-  col += vec3(1.0, 0.78, 0.55) * flare * uSunScreen.z;
+  float sd = length((vUv - uSunScreen.xy) * vec2(uRes.x / uRes.y, 1.0));
+  float flare = smoothstep(0.60, 0.0, sd) * 0.20 + smoothstep(0.08, 0.0, sd) * 0.45;
+  col += vec3(1.0, 0.80, 0.58) * flare * uSunScreen.z;
 
   // boost flash
-  col += vec3(1.0, 0.65, 0.35) * uFlash;
+  col += vec3(1.0, 0.62, 0.32) * uFlash;
+
+  // grade: teal shadows, warm highlights, gentle contrast
+  float l = dot(col, vec3(0.299, 0.587, 0.114));
+  vec3 shadowTint = vec3(0.90, 0.96, 1.08);
+  vec3 highTint = vec3(1.08, 1.01, 0.92);
+  col *= mix(shadowTint, highTint, smoothstep(0.15, 0.80, l));
+  float lum = dot(col, vec3(0.299, 0.587, 0.114));
+  col = mix(vec3(lum), col, 1.16);
+  col = (col - 0.5) * 1.06 + 0.5;
 
   // vignette
-  float vig = 1.0 - uVignette * smoothstep(0.18, 0.95, r2 * 1.35);
-  col *= vig;
+  col *= 1.0 - uVignette * smoothstep(0.16, 0.95, r2 * 1.3);
 
-  // grade: cool shadows, warm highlights
-  float l = dot(col, vec3(0.299, 0.587, 0.114));
-  col = mix(col * vec3(0.92, 0.97, 1.06), col * vec3(1.06, 1.00, 0.94), smoothstep(0.25, 0.85, l));
+  // fine grain
+  float g = hash21(vUv * uRes + fract(uTime) * 137.0) - 0.5;
+  col += g * 0.014;
 
-  // grain
-  float g = hash(uv * uRes + fract(uTime) * 91.7) - 0.5;
-  col += g * 0.018;
-
-  // saturation + contrast
-  float lum = dot(col, vec3(0.299, 0.587, 0.114));
-  col = mix(vec3(lum), col, 1.28);
-  col = smoothstep(0.02, 0.98, col);
   outColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }`;
 
@@ -1237,6 +1578,12 @@ layout(location=1) in vec4 aCol;
 uniform mat4 uVP;
 out vec4 vCol;
 void main(){ vCol = aCol; gl_Position = uVP * vec4(aPos, 1.0); }`;
+const FS_SIMPLE = `#version 300 es
+precision highp float;
+in vec4 vCol;
+out vec4 outColor;
+void main(){ outColor = vCol; }`;
+
 const VS_BLOB = `#version 300 es
 layout(location=0) in vec3 aPos;
 layout(location=1) in vec2 aLocal;
@@ -1253,12 +1600,6 @@ void main(){
   float a = vAlpha * smoothstep(1.0, 0.05, r);
   outColor = vec4(0.02, 0.01, 0.0, a);
 }`;
-
-const FS_SIMPLE = `#version 300 es
-precision highp float;
-in vec4 vCol;
-out vec4 outColor;
-void main(){ outColor = vCol; }`;
 
 class Engine {
   constructor(canvas) {
@@ -1279,16 +1620,16 @@ class Engine {
     this.compProg = program(gl, VS_POST, FS_COMPOSITE);
     this.simpleProg = program(gl, VS_SIMPLE, FS_SIMPLE);
     this.blobProg = program(gl, VS_BLOB, FS_BLOB);
-    this.blobArr = new Float32Array(2 * 6 * 6);
-    this.blobVao = gl.createVertexArray();
-    gl.bindVertexArray(this.blobVao);
-    this.blobBuf = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.blobBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, this.blobArr.byteLength, gl.DYNAMIC_DRAW);
-    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
-    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 24, 12);
-    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 24, 20);
-    gl.bindVertexArray(null);
+
+    // procedural textures
+    this.tex = {
+      track: uploadTex(gl, texTrack()),
+      sand: uploadTex(gl, texSand()),
+      kerb: uploadTex(gl, texKerb()),
+      paint: uploadTex(gl, texPaint()),
+      rubber: uploadTex(gl, texRubber()),
+      cloth: uploadTex(gl, texCloth())
+    };
 
     // fullscreen quad
     this.quadVao = gl.createVertexArray();
@@ -1301,7 +1642,7 @@ class Engine {
     gl.bindVertexArray(null);
 
     // shadow map
-    this.shadowSize = 1024;
+    this.shadowSize = 1536;
     this.shadowTex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, this.shadowTex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, this.shadowSize, this.shadowSize, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
@@ -1317,7 +1658,7 @@ class Engine {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 
     // particles
-    this.maxParticles = 420;
+    this.maxParticles = 520;
     this.partArr = new Float32Array(this.maxParticles * 6 * 10);
     this.partVao = gl.createVertexArray();
     gl.bindVertexArray(this.partVao);
@@ -1332,7 +1673,7 @@ class Engine {
     gl.bindVertexArray(null);
 
     // skid marks
-    this.maxSkidQuads = 420;
+    this.maxSkidQuads = 460;
     this.skidArr = new Float32Array(this.maxSkidQuads * 6 * 7);
     this.skidVao = gl.createVertexArray();
     gl.bindVertexArray(this.skidVao);
@@ -1341,6 +1682,18 @@ class Engine {
     gl.bufferData(gl.ARRAY_BUFFER, this.skidArr.byteLength, gl.DYNAMIC_DRAW);
     gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0);
     gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 28, 12);
+    gl.bindVertexArray(null);
+
+    // contact shadows
+    this.blobArr = new Float32Array(2 * 6 * 6);
+    this.blobVao = gl.createVertexArray();
+    gl.bindVertexArray(this.blobVao);
+    this.blobBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.blobBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, this.blobArr.byteLength, gl.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 24, 12);
+    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 24, 20);
     gl.bindVertexArray(null);
 
     this.renderScale = 1;
@@ -1393,22 +1746,42 @@ class Engine {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
-  buildWorld(mesh) {
-    this.world = mesh.build(this.gl);
+  buildWorld(materials) {
+    this.materials = materials.map(m => ({
+      vao: m.mesh.build(this.gl),
+      tex: m.tex,
+      normalScale: m.normalScale || 0,
+      gloss: m.gloss === undefined ? 0.1 : m.gloss,
+      reflect: m.reflect === undefined ? 0 : m.reflect,
+      texTint: m.texTint === undefined ? 1 : m.texTint,
+      amb: m.amb === undefined ? 1 : m.amb
+    }));
   }
 
   setSun(dir) { this.sunDir = v3.norm(dir); }
 
+  applyMaterial(mat) {
+    const gl = this.gl;
+    const u = this.worldProg.u;
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, mat.tex);
+    gl.uniform1i(u.uTex, 1);
+    gl.uniform1f(u.uNormalScale, mat.normalScale);
+    gl.uniform1f(u.uGloss, mat.gloss);
+    gl.uniform1f(u.uReflect, mat.reflect);
+    gl.uniform1f(u.uTexTint, mat.texTint);
+    gl.uniform1f(u.uAmb, mat.amb === undefined ? 1 : mat.amb);
+  }
+
   renderWorldShadow(camera, karts) {
     const gl = this.gl;
     if (!this.shadowsOn) return;
-    // ortho light box centred ahead of the camera
     const c = camera.focus;
-    const R = 62;
+    const R = 58;
     const L = this.sunDir;
-    const eye = [c[0] + L[0] * 120, c[1] + L[1] * 120, c[2] + L[2] * 120];
+    const eye = [c[0] + L[0] * 140, c[1] + L[1] * 140, c[2] + L[2] * 140];
     const view = m4lookAt(mat4(), eye, c, [0, 1, 0]);
-    const proj = m4ortho(mat4(), -R, R, -R, R, 1, 320);
+    const proj = m4ortho(mat4(), -R, R, -R, R, 1, 340);
     const lvp = m4mul(mat4(), proj, view);
     this.lightVP = lvp;
 
@@ -1420,8 +1793,10 @@ class Engine {
     gl.useProgram(this.depthProg.p);
     gl.uniformMatrix4fv(this.depthProg.u.uLightVP, false, lvp);
     gl.uniformMatrix4fv(this.depthProg.u.uModel, false, IDENT);
-    gl.bindVertexArray(this.world.vao);
-    gl.drawArrays(gl.TRIANGLES, 0, this.world.count);
+    for (const mat of this.materials) {
+      gl.bindVertexArray(mat.vao.vao);
+      gl.drawArrays(gl.TRIANGLES, 0, mat.vao.count);
+    }
     for (const k of karts) {
       gl.uniformMatrix4fv(this.depthProg.u.uModel, false, k.model);
       gl.bindVertexArray(k.bodyVAO);
@@ -1441,6 +1816,27 @@ class Engine {
     gl.viewport(0, 0, this.w, this.h);
     gl.clearColor(0.85, 0.62, 0.45, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  }
+
+  setWorldUniforms(camera, env) {
+    const gl = this.gl;
+    const u = this.worldProg.u;
+    gl.uniformMatrix4fv(u.uVP, false, camera.vp);
+    gl.uniformMatrix4fv(u.uLightVP, false, this.lightVP || IDENT);
+    gl.uniformMatrix4fv(u.uModel, false, IDENT);
+    gl.uniform3fv(u.uSunDir, this.sunDir);
+    gl.uniform3fv(u.uSunCol, env.sunCol);
+    gl.uniform3fv(u.uSkyCol, env.skyCol);
+    gl.uniform3fv(u.uGroundCol, env.groundCol);
+    gl.uniform3fv(u.uCamPos, camera.pos);
+    gl.uniform3fv(u.uFogCol, env.fogCol);
+    gl.uniform1f(u.uFogDensity, env.fogDensity);
+    gl.uniform1f(u.uShadowTexel, 1 / this.shadowSize);
+    gl.uniform1f(u.uShadowOn, this.shadowsOn ? 1 : 0);
+    gl.uniform1f(u.uTime, env.time);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.shadowTex);
+    gl.uniform1i(u.uShadow, 0);
   }
 
   drawSky(camera, sunDir, sunCol, time) {
@@ -1466,35 +1862,27 @@ class Engine {
   drawWorld(camera, env) {
     const gl = this.gl;
     gl.useProgram(this.worldProg.p);
-    const u = this.worldProg.u;
-    gl.uniformMatrix4fv(u.uVP, false, camera.vp);
-    gl.uniformMatrix4fv(u.uLightVP, false, this.lightVP || IDENT);
-    gl.uniformMatrix4fv(u.uModel, false, IDENT);
-    gl.uniform3fv(u.uSunDir, this.sunDir);
-    gl.uniform3fv(u.uSunCol, env.sunCol);
-    gl.uniform3fv(u.uSkyCol, env.skyCol);
-    gl.uniform3fv(u.uGroundCol, env.groundCol);
-    gl.uniform3fv(u.uCamPos, camera.pos);
-    gl.uniform3fv(u.uFogCol, env.fogCol);
-    gl.uniform1f(u.uFogDensity, env.fogDensity);
-    gl.uniform1f(u.uShadowTexel, 1 / this.shadowSize);
-    gl.uniform1f(u.uShadowOn, this.shadowsOn ? 1 : 0);
-    gl.uniform1f(u.uTime, env.time);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.shadowTex);
-    gl.uniform1i(u.uShadow, 0);
-    gl.bindVertexArray(this.world.vao);
-    gl.drawArrays(gl.TRIANGLES, 0, this.world.count);
+    this.setWorldUniforms(camera, env);
+    for (const mat of this.materials) {
+      this.applyMaterial(mat);
+      gl.bindVertexArray(mat.vao.vao);
+      gl.drawArrays(gl.TRIANGLES, 0, mat.vao.count);
+    }
   }
 
   drawKarts(karts, camera, env) {
     const gl = this.gl;
     const u = this.worldProg.u;
     gl.useProgram(this.worldProg.p);
+    gl.uniformMatrix4fv(u.uModel, false, IDENT);
+    this.applyMaterial({ tex: this.tex.paint, normalScale: 0.04, gloss: 0.70, reflect: 0.07, texTint: 0.35, amb: 1.85 });
     for (const k of karts) {
       gl.uniformMatrix4fv(u.uModel, false, k.model);
       gl.bindVertexArray(k.bodyVAO);
       gl.drawArrays(gl.TRIANGLES, 0, k.bodyCount);
+    }
+    this.applyMaterial({ tex: this.tex.rubber, normalScale: 0.18, gloss: 0.14, reflect: 0.03, texTint: 0.7, amb: 1.45 });
+    for (const k of karts) {
       for (const w of k.wheels) {
         gl.uniformMatrix4fv(u.uModel, false, w.m);
         gl.bindVertexArray(k.wheelVAO);
@@ -1544,8 +1932,7 @@ class Engine {
     let n = 0, quads = 0;
     for (const s of list) {
       if (quads >= this.maxSkidQuads) break;
-      const p = s.p; // 4 corners xyz, colour
-      const c = s.c;
+      const p = s.p, c = s.c;
       const verts = [p[0],p[1],p[2], c[0],c[1],c[2],c[3],  p[3],p[4],p[5], c[0],c[1],c[2],c[3],  p[6],p[7],p[8], c[0],c[1],c[2],c[3],
                      p[0],p[1],p[2], c[0],c[1],c[2],c[3],  p[6],p[7],p[8], c[0],c[1],c[2],c[3],  p[9],p[10],p[11], c[0],c[1],c[2],c[3]];
       for (let i = 0; i < verts.length; i++) arr[n++] = verts[i];
@@ -1601,7 +1988,6 @@ class Engine {
 
   present(post) {
     const gl = this.gl;
-    // bloom bright pass
     if (this.bloomOn) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.bloomFboA);
       gl.viewport(0, 0, this.bloomW, this.bloomH);
@@ -1644,8 +2030,8 @@ class Engine {
     gl.uniform1i(u.uBloom, 1);
     gl.uniform2f(u.uRes, this.w, this.h);
     gl.uniform1f(u.uSpeedBlur, post.speedBlur);
-    gl.uniform1f(u.uVignette, 0.55);
-    gl.uniform1f(u.uBloomAmt, this.bloomOn ? 0.85 : 0.0);
+    gl.uniform1f(u.uVignette, 0.5);
+    gl.uniform1f(u.uBloomAmt, this.bloomOn ? 0.75 : 0.0);
     gl.uniform1f(u.uTime, post.time);
     gl.uniform1f(u.uFlash, post.flash);
     gl.uniform3fv(u.uSunScreen, post.sunScreen);
@@ -1663,11 +2049,11 @@ const IDENT = m4identity(mat4());
 
 const SUN_DIR = v3.norm([-0.40, 0.60, -0.69]);
 const ENV = {
-  sunCol: [2.25, 1.52, 1.00],
-  skyCol: [0.30, 0.42, 0.78],
-  groundCol: [0.86, 0.58, 0.34],
-  fogCol: [0.80, 0.58, 0.44],
-  fogDensity: 0.0011
+  sunCol: [2.35, 1.62, 1.05],
+  skyCol: [0.32, 0.46, 0.86],
+  groundCol: [0.80, 0.54, 0.32],
+  fogCol: [0.86, 0.62, 0.46],
+  fogDensity: 0.00105
 };
 
 function wrapAngle(a) {
@@ -1722,11 +2108,18 @@ class Game {
     this.engine.setSun(SUN_DIR);
 
     this.tr = buildTrack();
-    const world = new Mesh();
-    world.addMesh(buildTerrain(this.tr));
-    world.addMesh(buildRoadMesh(this.tr));
-    world.addMesh(buildProps(this.tr));
-    this.engine.buildWorld(world);
+    this.plan = planProps(this.tr);
+    const rm = buildRoadMeshes(this.tr);
+    const terrain = buildTerrain(this.tr, this.plan);
+    const props = buildPropsMesh(this.tr, this.plan);
+    this.engine.buildWorld([
+      { mesh: terrain, tex: this.engine.tex.sand, normalScale: 0.9, gloss: 0.05, reflect: 0.0, texTint: 1 },
+      { mesh: rm.road, tex: this.engine.tex.track, normalScale: 0.30, gloss: 0.18, reflect: 0.03, texTint: 1 },
+      { mesh: rm.kerb, tex: this.engine.tex.kerb, normalScale: 1.2, gloss: 0.35, reflect: 0.03, texTint: 1 },
+      { mesh: rm.paint, tex: this.engine.tex.paint, normalScale: 0.4, gloss: 0.30, reflect: 0.03, texTint: 1 },
+      { mesh: props.props, tex: this.engine.tex.paint, normalScale: 0.35, gloss: 0.16, reflect: 0.02, texTint: 0.55 },
+      { mesh: props.cloth, tex: this.engine.tex.cloth, normalScale: 0.25, gloss: 0.05, reflect: 0.0, texTint: 0.3 }
+    ]);
 
     const pm = buildKartMesh([0.88, 0.20, 0.16], [0.95, 0.95, 0.92], [0.16, 0.17, 0.22]);
     const am = buildKartMesh([0.16, 0.42, 0.80], [0.98, 0.80, 0.20], [0.14, 0.15, 0.18]);
@@ -1885,22 +2278,30 @@ class Game {
     const boostMax = off ? 26 : 60;
 
     // steering
-    k.steer = damp(k.steer, inp.steer, 14, dt);
+    k.steer = damp(k.steer, inp.steer, 8.5, dt);
     const speedFactor = 1 / (1 + Math.abs(vf) * 0.045);
-    let turnRate = 2.45 * speedFactor;
+    let turnRate = 2.32 * speedFactor;
     const wantDrift = inp.drift && Math.abs(k.steer) > 0.25 && Math.abs(vf) > 14 && !off;
-    if (wantDrift) { k.drift = Math.min(1, k.drift + dt * 4.5); k.driftCharge = Math.min(2.4, k.driftCharge + dt); }
+    if (wantDrift) {
+      k.driftT = (k.driftT || 0) + dt;
+      k.drift = Math.min(1, k.drift + dt * 4.5);
+      // charge builds slowly at first, then pays off for holding the slide
+      const ramp = 0.55 + 1.15 * smoothstep(0.35, 1.15, k.driftT);
+      k.driftCharge = Math.min(3.0, k.driftCharge + dt * ramp);
+    }
     else {
       if (k.drift > 0.35 && k.driftCharge > 0.45) {
-        k.boost = Math.max(k.boost, 0.55 + k.driftCharge * 0.55);
-        this.flash = Math.max(this.flash, 0.30);
+        const perfect = k.driftCharge > 1.7;
+        k.boost = Math.max(k.boost, 0.5 + k.driftCharge * 0.62 + (perfect ? 0.35 : 0));
+        this.flash = Math.max(this.flash, perfect ? 0.42 : 0.26);
         this.audio.whoosh();
         this.spawnBoostSparks(k);
       }
+      k.driftT = 0;
       k.drift = Math.max(0, k.drift - dt * 3.2);
       k.driftCharge = Math.max(0, k.driftCharge - dt * 2.5);
     }
-    if (k.drift > 0.1) turnRate *= 1 + 0.55 * k.drift;
+    if (k.drift > 0.1) turnRate *= 1 + 0.24 * k.drift;
     if (k.boost > 0) k.boost = Math.max(0, k.boost - dt);
 
     k.h = wrapAngle(k.h + k.steer * turnRate * dt * Math.sign(vf >= 0 ? 1 : -1));
@@ -1916,11 +2317,13 @@ class Game {
     if (inp.brake > 0) vf -= (vf > 0 ? 34 : 12) * inp.brake * dt;
     if (inp.throttle === 0 && inp.brake === 0) vf -= Math.sign(vf) * Math.min(Math.abs(vf), 6.5 * dt);
     vf -= vf * Math.abs(vf) * 0.00042; // aero drag
+    // a committed drift keeps its momentum: the slide scrubs a little, not a lot
+    if (k.drift > 0.1 && vf > 6) vf += 9.5 * k.drift * dt;
     vf = clamp(vf, -12, boostOn ? boostMax : maxSpeed);
     if (off) vf *= 1 - 0.55 * dt;
 
     // grip / lateral slide
-    const gripK = (k.drift > 0.1 ? 2.3 : 9.5) * (off ? 0.45 : 1);
+    const gripK = (k.drift > 0.1 ? 2.7 : 9.5) * (off ? 0.45 : 1);
     vl *= Math.exp(-gripK * dt);
 
     k.vx = f2[0] * vf + r2[0] * vl;
@@ -2125,8 +2528,8 @@ class Game {
     if (this.state === 'menu') { this.menuCamera(dt); return; }
     const f = [Math.sin(k.h), 0, Math.cos(k.h)];
     const speedT = clamp(k.speed / 44, 0, 1.4);
-    const back = 7.9 + speedT * 2.4;
-    const up = 4.05 + speedT * 0.45;
+    const back = 6.5 + speedT * 2.2;
+    const up = 3.35 + speedT * 0.42;
     const targetPos = [
       k.x - f[0] * back,
       k.y + up,
@@ -2137,11 +2540,16 @@ class Game {
     const groundY = surfaceY(tr, ci, clamp(lateralOffset(tr, ci, targetPos[0], targetPos[2]), -tr.width[ci]-3, tr.width[ci]+3));
     targetPos[1] = Math.max(targetPos[1], groundY + 2.4);
 
-    const rate = this.state === 'menu' ? 2.2 : 7.5;
+    // lean the camera sideways with the kart's turn so corners read as a swing
+    const lean = k.steer * 0.55 + k.drift * 0.85 * Math.sign(k.steer || 1);
+    const rr = [Math.cos(k.h), 0, -Math.sin(k.h)];
+    targetPos[0] += rr[0] * lean; targetPos[2] += rr[2] * lean;
+
+    const rate = this.state === 'menu' ? 2.2 : 6.4;
     for (let i = 0; i < 3; i++) this.cam.pos[i] = damp(this.cam.pos[i], targetPos[i], rate, dt);
 
-    const lookAhead = 11 + speedT * 7;
-    const look = [k.x + f[0] * lookAhead, k.y + 1.35 + speedT * 0.35, k.z + f[2] * lookAhead];
+    const lookAhead = 10.0 + speedT * 7.5;
+    const look = [k.x + f[0] * lookAhead, k.y + 1.55 + speedT * 0.30, k.z + f[2] * lookAhead];
     for (let i = 0; i < 3; i++) this.cam.look[i] = damp(this.cam.look[i], look[i], 9, dt);
 
     // shake
@@ -2157,10 +2565,10 @@ class Game {
     const camPos = [this.cam.pos[0] + sx, this.cam.pos[1] + sy, this.cam.pos[2]];
     const upv = [0, 1, 0];
     // roll slightly with the banking
-    const rollAmt = (tr.bank[k.idx] || 0) * 0.35 + k.drift * 0.02;
+    const rollAmt = (tr.bank[k.idx] || 0) * 0.35 + k.steer * 0.035 + k.drift * 0.045 * Math.sign(k.steer || 1);
     upv[0] = Math.sin(rollAmt); upv[1] = Math.cos(rollAmt); upv[2] = 0;
 
-    const fov = (this.state === 'menu' ? 55 : 62) + speedT * 12 + (k.boost > 0 ? 6 : 0);
+    const fov = (this.state === 'menu' ? 55 : 61) + speedT * 14 + (k.boost > 0 ? 7 : 0);
     this.cam.fov = damp(this.cam.fov, fov, 4, dt);
     const aspect = this.canvas.width / this.canvas.height;
     this.cam.aspect = aspect;
@@ -2229,7 +2637,7 @@ class Game {
     const gl = e.gl;
     e.renderWorldShadow(this.cam, [this.playerKartData(), this.aiKartData()]);
     e.beginScene();
-    e.drawSky(this.cam, SUN_DIR, [1.5, 1.05, 0.75], this.time);
+    e.drawSky(this.cam, SUN_DIR, [2.4, 1.65, 1.05], this.time);
     e.drawWorld(this.cam, { ...ENV, time: this.time });
     e.drawSkids(this.skids, this.cam);
     e.drawBlobs(this.contactBlobs(), this.cam);
@@ -2237,7 +2645,7 @@ class Game {
     e.drawParticles(this.particles, this.cam);
     const speedT = clamp(this.player.speed / 44, 0, 1.4);
     e.present({
-      speedBlur: speedT * speedT * (this.player.boost > 0 ? 1.5 : 1.0),
+      speedBlur: speedT * speedT * (this.player.boost > 0 ? 1.9 : 1.15),
       time: this.time,
       flash: this.flash,
       sunScreen: this.sunScreen()
