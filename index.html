@@ -789,9 +789,9 @@ function planProps(tr) {
   const S = tr.S;
   const plan = { palms: [], rocks: [], stacks: [], boards: [], stands: [], lights: [], bushes: [], poles: [] };
   const P = [0,0,0];
-  for (let i = 0; i < S; i += 6) {
+  for (let i = 0; i < S; i += 8) {
     for (const side of [-1, 1]) {
-      if (rng() > 0.55) continue;
+      if (rng() > 0.50) continue;
       const w = tr.width[i];
       const off = (w + 5.5 + rng() * 11) * side;
       trackPoint(tr, i, off, P);
@@ -802,14 +802,14 @@ function planProps(tr) {
       else plan.bushes.push({ x: P[0], y: gy, z: P[2], s: 0.6 + rng() * 0.7, seed: (rng() * 1e6) | 0 });
     }
   }
-  for (let i = 0; i < S; i += 5) {
+  for (let i = 0; i < S; i += 7) {
     if (Math.abs(tr.curv[i]) < 0.008) continue;
     const side = tr.curv[i] > 0 ? -1 : 1;
     const w = tr.width[i];
     trackPoint(tr, i, (w + 2.3) * side, P);
     plan.stacks.push({ x: P[0], y: surfaceY(tr, i, (w + 2.3) * side) - 0.2, z: P[2], n: 3 + ((rng() * 2) | 0) });
   }
-  for (let i = 10; i < S; i += 24) {
+  for (let i = 10; i < S; i += 34) {
     for (const side of [-1, 1]) {
       if (rng() > 0.68) continue;
       const w = tr.width[i];
@@ -836,7 +836,7 @@ function planProps(tr) {
     const f = tr.fwd[i];
     plan.lights.push({ x: P[0], y: surfaceY(tr, i, off) - 0.5, z: P[2], yaw: Math.atan2(f[0], f[2]) + (side > 0 ? PI : 0) });
   }
-  for (let i = 20; i < S; i += 34) {
+  for (let i = 20; i < S; i += 46) {
     const side = (i % 68 === 20) ? 1 : -1;
     const w = tr.width[i];
     const off = (w + 8.5) * side;
@@ -953,17 +953,117 @@ function grandstand(m, cloth, p) {
   m.addMesh(b, t);
 }
 
-function buildPropsMesh(tr, plan) {
-  const m = new Mesh(0.34);
-  const cloth = new Mesh(0.9);
-  const rng = makeRng(4242);
-  for (const p of plan.palms) palmTree(m, p, makeRng(p.seed));
-  for (const p of plan.rocks) rockMesh(m, p, makeRng(p.seed));
-  for (const p of plan.bushes) bushMesh(m, p, makeRng(p.seed));
-  for (const s of plan.stacks) {
-    for (let i = 0; i < s.n; i++) m.cyl(s.x, s.y + 0.34 * i + 0.17, s.z, 0.62, 0.34, 8, PAL.tire, PAL.black, 'y');
+// ---- far LOD stand-ins: same silhouette, a fraction of the geometry ----
+function palmFar(m, p, rng) {
+  const s = p.s, x = p.x, z = p.z;
+  const h = 8.2 * s;
+  m.cyl(x, p.y + h * 0.5, z, 0.30 * s, h, 4, PAL.palmTrunk, null, 'y');
+  const top = p.y + h;
+  const col = PAL.palmLeaf;
+  for (let f = 0; f < 3; f++) {
+    const a = (f / 3) * TAU + p.rot;
+    const d = [Math.cos(a), 0, Math.sin(a)];
+    const sd = [-Math.sin(a), 0, Math.cos(a)];
+    const len = 4.2 * s, w = 0.9 * s;
+    const tip = [x + d[0] * len, top - 1.1 * s, z + d[2] * len];
+    m.tri([x - sd[0] * w, top, z - sd[2] * w], [x + sd[0] * w, top, z + sd[2] * w], tip, col);
+  }
+}
+
+function rockFar(m, p, rng) {
+  const s = p.s;
+  const top = [p.x, p.y + (1.5 + rng() * 0.6) * s, p.z];
+  const n = 4;
+  for (let i = 0; i < n; i++) {
+    const a0 = (i / n) * TAU, a1 = ((i + 1) / n) * TAU;
+    const r = 1.05 * s;
+    m.tri([p.x + Math.cos(a0) * r, p.y, p.z + Math.sin(a0) * r],
+          [p.x + Math.cos(a1) * r, p.y, p.z + Math.sin(a1) * r], top, PAL.rock);
+  }
+}
+
+function bushFar(m, p, rng) {
+  const h = p.s * 0.9;
+  m.box(p.x, p.y + h * 0.4, p.z, 0.7, h, 0.7, [0.30, 0.28, 0.15]);
+}
+
+function stackFar(m, s) {
+  m.cyl(s.x, s.y + 0.17 * s.n, s.z, 0.62, 0.34 * s.n, 5, PAL.tire, null, 'y');
+}
+
+function boardFar(m, b) {
+  const t = m4compose(mat4(), b.x, b.y, b.z, b.yaw, 0, 0, 1, 1, 1);
+  const bm = new Mesh(0.6);
+  bm.box(0, 0.93, 0, b.len, 1.15, 0.16, b.col, [0.9, 0.9, 0.88]);
+  m.addMesh(bm, t);
+}
+
+function standFar(m, p) {
+  const t = m4compose(mat4(), p.x, p.y, p.z, p.yaw, 0, 0, 1, 1, 1);
+  const bm = new Mesh(0.5);
+  const rows = p.rows, len = p.len;
+  bm.box(0, rows * 0.42, rows * 0.7, len, rows * 0.85, rows * 1.4 + 2, [0.60, 0.60, 0.62]);
+  bm.box(0, rows * 0.85 + 3.6, rows * 0.7, len + 1.2, 0.24, rows * 1.5 + 2.4, [0.72, 0.24, 0.16]);
+  m.addMesh(bm, t);
+}
+
+function lightFar(m, p) {
+  const t = m4compose(mat4(), p.x, p.y, p.z, p.yaw, 0, 0, 1, 1, 1);
+  const bm = new Mesh(0.5);
+  bm.box(0, 5.2, 0, 0.42, 10.4, 0.42, PAL.metal);
+  bm.box(0, 10.6, 0.35, 3.2, 1.2, 0.5, PAL.darkMetal);
+  m.addMesh(bm, t);
+}
+
+function poleFar(m, p) {
+  m.cyl(p.x, p.y + p.h * 0.5, p.z, 0.16, p.h, 4, [0.45, 0.38, 0.30], null, 'y');
+}
+
+// everything that is scenery gets split into track sectors, so a sector behind
+// the camera or lost in the haze costs nothing, and a far sector draws a cheap
+// stand-in instead of the full prop.
+function buildPropsChunks(tr, plan) {
+  const NCH = 6, S = tr.S;
+  const ch = [];
+  for (let k = 0; k < NCH; k++) ch.push({
+    near: new Mesh(0.34), small: new Mesh(0.34), far: new Mesh(0.34), cloth: new Mesh(0.9),
+    b: [1e9, 1e9, 1e9, -1e9, -1e9, -1e9]
+  });
+  const chunkOf = (x, z) => {
+    const i = nearestSample(tr, x, z, -1);
+    return Math.min(NCH - 1, Math.max(0, Math.floor(i * NCH / S)));
+  };
+  const grow = (c, x, y, z, r) => {
+    const b = c.b;
+    if (x - r < b[0]) b[0] = x - r; if (y - r < b[1]) b[1] = y - r; if (z - r < b[2]) b[2] = z - r;
+    if (x + r > b[3]) b[3] = x + r; if (y + r > b[4]) b[4] = y + r; if (z + r > b[5]) b[5] = z + r;
+  };
+  for (const p of plan.palms) {
+    const c = ch[chunkOf(p.x, p.z)];
+    palmTree(c.near, p, makeRng(p.seed));
+    palmFar(c.far, p, makeRng(p.seed));
+    grow(c, p.x, p.y + 4.5 * p.s, p.z, 5.2 * p.s);
+  }
+  for (const p of plan.rocks) {
+    const c = ch[chunkOf(p.x, p.z)];
+    rockMesh(c.near, p, makeRng(p.seed));
+    rockFar(c.far, p, makeRng(p.seed));
+    grow(c, p.x, p.y + 1.4 * p.s, p.z, 2.4 * p.s);
+  }
+  for (const p of plan.bushes) {
+    const c = ch[chunkOf(p.x, p.z)];
+    bushMesh(c.near, p, makeRng(p.seed));
+    bushFar(c.far, p, makeRng(p.seed));
+    grow(c, p.x, p.y + 0.5, p.z, 1.2);
+  }
+  for (const st of plan.stacks) {
+    const c = ch[chunkOf(st.x, st.z)];
+    for (let i = 0; i < st.n; i++) c.near.cyl(st.x, st.y + 0.34 * i + 0.17, st.z, 0.62, 0.34, 8, PAL.tire, PAL.black, 'y');
+    stackFar(c.far, st);
+    grow(c, st.x, st.y + 0.7, st.z, 1.1);
   }
   for (const b of plan.boards) {
+    const c = ch[chunkOf(b.x, b.z)];
     const t = m4compose(mat4(), b.x, b.y, b.z, b.yaw, 0, 0, 1, 1, 1);
     const bm = new Mesh(0.6);
     const h = 1.15, len = b.len;
@@ -975,23 +1075,37 @@ function buildPropsMesh(tr, plan) {
       bm.box(-(len - 0.7) / 2 + w * (i + 0.5), h * 0.5 + 0.35, 0.15, w * 0.62, 0.18, 0.03, [0.96, 0.96, 0.94]);
     }
     for (const sgn of [-1, 1]) bm.box(sgn * (len / 2 - 0.35), 0.18, 0, 0.14, 0.5, 0.14, PAL.darkMetal);
-    m.addMesh(bm, t);
+    c.near.addMesh(bm, t);
+    boardFar(c.far, b);
+    grow(c, b.x, b.y + 1, b.z, len * 0.6 + 1);
   }
-  for (const p of plan.stands) grandstand(m, cloth, p);
+  for (const p of plan.stands) {
+    const c = ch[chunkOf(p.x, p.z)];
+    grandstand(c.near, c.cloth, p);
+    standFar(c.far, p);
+    grow(c, p.x, p.y + 6, p.z, p.len * 0.62 + 4);
+  }
   for (const p of plan.lights) {
+    const c = ch[chunkOf(p.x, p.z)];
     const t = m4compose(mat4(), p.x, p.y, p.z, p.yaw, 0, 0, 1, 1, 1);
     const b = new Mesh(0.5);
     b.box(0, 5.2, 0, 0.42, 10.4, 0.42, PAL.metal);
     b.box(0, 10.6, 0.35, 3.2, 1.2, 0.5, PAL.darkMetal);
     for (let i = -1; i <= 1; i++) b.box(i * 1.0, 10.6, 0.65, 0.8, 0.8, 0.2, PAL.glow);
-    m.addMesh(b, t);
+    c.near.addMesh(b, t);
+    lightFar(c.far, p);
+    grow(c, p.x, p.y + 10.6, p.z, 2.6);
   }
   for (const p of plan.poles) {
-    m.cyl(p.x, p.y + p.h * 0.5, p.z, 0.16, p.h, 6, [0.45, 0.38, 0.30], null, 'y');
-    m.box(p.x, p.y + p.h, p.z, 1.9, 0.12, 0.12, [0.40, 0.34, 0.27]);
-    for (let i = -1; i <= 1; i += 2) m.box(p.x + i * 0.8, p.y + p.h - 0.15, p.z, 0.08, 0.22, 0.08, [0.85, 0.85, 0.8]);
+    const c = ch[chunkOf(p.x, p.z)];
+    c.near.cyl(p.x, p.y + p.h * 0.5, p.z, 0.16, p.h, 6, [0.45, 0.38, 0.30], null, 'y');
+    c.near.box(p.x, p.y + p.h, p.z, 1.9, 0.12, 0.12, [0.40, 0.34, 0.27]);
+    for (let i = -1; i <= 1; i += 2) c.near.box(p.x + i * 0.8, p.y + p.h - 0.15, p.z, 0.08, 0.22, 0.08, [0.85, 0.85, 0.8]);
+    poleFar(c.far, p);
+    grow(c, p.x, p.y + p.h, p.z, 2);
   }
-  // start gantry
+  // start gantry: always near the racing line, its own item
+  const gantry = new Mesh(0.6);
   {
     const i = 2, w = tr.width[i];
     const f = tr.fwd[i];
@@ -1008,28 +1122,30 @@ function buildPropsMesh(tr, plan) {
       }
     }
     for (let k = -2; k <= 2; k++) b.box(k * 0.9, 5.35, 0.25, 0.6, 0.6, 0.3, [2.4, 0.3, 0.22]);
-    m.addMesh(b, t);
+    gantry.addMesh(b, t);
   }
-  // distant pyramids
+  return { chunks: ch, gantry, gantryCenter: [tr.pos[2][0], tr.pos[2][1] + 4, tr.pos[2][2]], gantryR: 14 };
+}
+
+// distant scenery: pyramids, town silhouette, mountain ring
+function buildDistantMesh() {
+  const m = new Mesh(0.34);
   pyramid(m, -520, -10, 520, 190, 130, PAL.pyramid);
   pyramid(m, -350, -10, 640, 150, 100, PAL.pyramid);
   pyramid(m, -660, -10, 640, 120, 82, PAL.pyramid);
   pyramid(m, 520, -10, 600, 130, 88, [0.95, 0.76, 0.55]);
-  // distant town silhouette
-  {
-    const r2 = makeRng(99);
-    for (let i = 0; i < 70; i++) {
-      const a = r2() * TAU;
-      const rad = 520 + r2() * 190;
-      const x = Math.cos(a) * rad, z = Math.sin(a) * rad;
-      const h = 8 + r2() * 26;
-      const w = 6 + r2() * 16;
-      const c = 0.72 + r2() * 0.12;
-      m.box(x, -6 + h * 0.5, z, w, h, w, [c, c * 0.94, c * 0.88]);
-    }
+  const r2 = makeRng(99);
+  for (let i = 0; i < 70; i++) {
+    const a = r2() * TAU;
+    const rad = 520 + r2() * 190;
+    const x = Math.cos(a) * rad, z = Math.sin(a) * rad;
+    const h = 8 + r2() * 26;
+    const w = 6 + r2() * 16;
+    const c = 0.72 + r2() * 0.12;
+    m.box(x, -6 + h * 0.5, z, w, h, w, [c, c * 0.94, c * 0.88]);
   }
   mountains(m, 0, 0, 780, 77);
-  return { props: m, cloth };
+  return m;
 }
 
 function pyramid(m, x, y, z, base, height, col) {
@@ -1306,17 +1422,15 @@ out vec4 outColor;
 ${SKY_FN}
 
 // derivative-based normal perturbation from the height stored in the texture alpha
-vec3 bumpNormal(vec3 N, vec2 uv){
-  if (uNormalScale <= 0.001) return N;
+vec3 bumpNormal(vec3 N, vec2 uv, vec3 dpdx, vec3 dpdy, float scale){
   vec2 texel = vec2(1.0) / vec2(textureSize(uTex, 0));
   float h0 = texture(uTex, uv).a;
   float hx = texture(uTex, uv + vec2(texel.x, 0.0)).a;
   float hy = texture(uTex, uv + vec2(0.0, texel.y)).a;
-  vec3 dpdx = dFdx(vW), dpdy = dFdy(vW);
   vec3 r1 = cross(dpdy, N), r2 = cross(N, dpdx);
   float det = dot(dpdx, r1);
   if (abs(det) < 1e-9) return N;
-  vec3 grad = sign(det) * ((hx - h0) * uNormalScale * r1 + (hy - h0) * uNormalScale * r2);
+  vec3 grad = sign(det) * ((hx - h0) * scale * r1 + (hy - h0) * scale * r2);
   return normalize(abs(det) * N - grad);
 }
 
@@ -1333,22 +1447,30 @@ float shadowFactor(){
     vec2(-0.38277543,0.27676845), vec2(0.97484398,0.75648379),
     vec2(0.44323325,-0.97511554)
   );
-  float radius = uShadowTexel * 1.9;
+  float radius = uShadowTexel * 2.5;
   float s = texture(uShadow, vec3(p.xy, p.z - bias)) * 2.0;
-  for (int i = 0; i < 4; i++) {
+  for (int i = 0; i < 2; i++) {
     s += texture(uShadow, vec3(p.xy + k[i] * radius, p.z - bias));
     s += texture(uShadow, vec3(p.xy - k[i] * radius, p.z - bias));
   }
-  return s / 10.0;
+  return s / 6.0;
 }
 
 void main(){
   vec3 N0 = normalize(vN);
+  float dist = length(uCamPos - vW);
   vec4 tex = texture(uTex, vUv);
   vec3 albedo = vC * mix(vec3(1.0), tex.rgb, uTexTint);
-  vec3 N = bumpNormal(N0, vUv);
   vec3 L = normalize(uSunDir);
   vec3 V = normalize(uCamPos - vW);
+  vec3 N = N0;
+  if (uNormalScale > 0.002) {
+    float fade = 1.0 - smoothstep(38.0, 95.0, dist);
+    if (fade > 0.02) {
+      vec3 dpdx = dFdx(vW), dpdy = dFdy(vW);
+      N = bumpNormal(N0, vUv, dpdx, dpdy, uNormalScale * fade);
+    }
+  }
   float ndl = max(dot(N, L), 0.0);
   float sh = shadowFactor();
 
@@ -1362,11 +1484,12 @@ void main(){
   vec3 col = albedo * (diffuse + ambient);
 
   // specular + environment reflection
-  vec3 H = normalize(L + V);
-  float rough = clamp(1.0 - uGloss, 0.04, 1.0);
-  float specPower = mix(6.0, 220.0, uGloss);
-  float spec = pow(max(dot(N, H), 0.0), specPower) * uGloss * 1.15 * sh;
-  col += uSunCol * spec;
+  if (uGloss > 0.09) {
+    vec3 H = normalize(L + V);
+    float specPower = mix(6.0, 220.0, uGloss);
+    float spec = pow(max(dot(N, H), 0.0), specPower) * uGloss * 1.15 * sh;
+    col += uSunCol * spec;
+  }
 
   if (uReflect > 0.001) {
     vec3 R = reflect(-V, N);
@@ -1382,13 +1505,38 @@ void main(){
   if (bright > 1.4) col = vC * (1.1 + 0.25 * sin(uTime * 2.4));
 
   // distance fog / haze
-  float d = length(uCamPos - vW);
-  float fog = 1.0 - exp(-pow(d * uFogDensity, 1.55));
+  float fog = 1.0 - exp(-pow(dist * uFogDensity, 1.55));
   fog = clamp(fog, 0.0, 1.0);
   vec3 fogCol = uFogCol + uSunCol * pow(max(dot(normalize(vW - uCamPos), normalize(uSunDir)), 0.0), 6.0) * 0.10;
   col = mix(col, fogCol, fog);
 
   // filmic
+  col = col / (col + vec3(0.90));
+  col = pow(col, vec3(0.90));
+  outColor = vec4(col, 1.0);
+}`;
+
+const FS_WORLD_FAR = `#version 300 es
+precision highp float;
+in vec3 vW; in vec3 vN; in vec3 vC; in vec2 vUv; in vec4 vLS;
+uniform vec3 uSunDir, uSunCol, uSkyCol, uGroundCol, uCamPos, uFogCol;
+uniform float uFogDensity, uTexTint, uAmb, uTime;
+uniform sampler2D uTex;
+out vec4 outColor;
+void main(){
+  vec3 N = normalize(vN);
+  vec3 albedo = vC * mix(vec3(1.0), texture(uTex, vUv).rgb, uTexTint);
+  vec3 L = normalize(uSunDir);
+  float wrap = clamp((dot(N, L) + 0.12) / 1.12, 0.0, 1.0);
+  float up = N.y * 0.5 + 0.5;
+  vec3 ambient = mix(uGroundCol, uSkyCol, up) * 0.42 * uAmb;
+  vec3 col = albedo * (uSunCol * wrap + ambient);
+  float bright = max(max(vC.r, vC.g), vC.b);
+  if (bright > 1.4) col = vC * (1.1 + 0.25 * sin(uTime * 2.4));
+  float d = length(uCamPos - vW);
+  float fog = clamp(1.0 - exp(-pow(d * uFogDensity, 1.55)), 0.0, 1.0);
+  vec3 fogCol = uFogCol + uSunCol * pow(max(dot(normalize(vW - uCamPos), L), 0.0), 6.0) * 0.10;
+  col = mix(col, fogCol, fog);
   col = col / (col + vec3(0.90));
   col = pow(col, vec3(0.90));
   outColor = vec4(col, 1.0);
@@ -1620,6 +1768,7 @@ class Engine {
     this.canvas = canvas;
 
     this.worldProg = program(gl, VS_WORLD, FS_WORLD);
+    this.worldFarProg = program(gl, VS_WORLD, FS_WORLD_FAR);
     this.depthProg = program(gl, VS_DEPTH, FS_DEPTH);
     this.skyProg = program(gl, VS_SKY, FS_SKY);
     this.partProg = program(gl, VS_PART, FS_PART);
@@ -1754,23 +1903,61 @@ class Engine {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
-  buildWorld(materials) {
-    this.materials = materials.map(m => ({
-      vao: m.mesh.build(this.gl),
-      tex: m.tex,
-      normalScale: m.normalScale || 0,
-      gloss: m.gloss === undefined ? 0.1 : m.gloss,
-      reflect: m.reflect === undefined ? 0 : m.reflect,
-      texTint: m.texTint === undefined ? 1 : m.texTint,
-      amb: m.amb === undefined ? 1 : m.amb
-    }));
+  buildWorld(items) {
+    this.items = [];
+    for (const it of items) {
+      if (!it || !it.mesh) continue;
+      const vao = it.mesh.build(this.gl);
+      if (!vao.count) continue;
+      this.items.push({
+        vao,
+        mat: {
+          tex: it.tex,
+          normalScale: it.normalScale || 0,
+          gloss: it.gloss === undefined ? 0.1 : it.gloss,
+          reflect: it.reflect === undefined ? 0 : it.reflect,
+          texTint: it.texTint === undefined ? 1 : it.texTint,
+          amb: it.amb === undefined ? 1 : it.amb
+        },
+        center: it.center || [0, 0, 0],
+        radius: it.radius === undefined ? 1e9 : it.radius,
+        minDist: it.minDist || 0,
+        maxDist: it.maxDist || 0,
+        castShadow: it.castShadow !== false,
+        flip: !!it.flip,
+        far: !!it.far,
+        order: it.order || 0,
+        dist: 0
+      });
+    }
+    this._list = this.items.slice();
+  }
+
+  setFrustum(vp) {
+    const p = this._planes || (this._planes = new Float32Array(24));
+    const set = (i, a, b, c, d) => { p[i * 4] = a; p[i * 4 + 1] = b; p[i * 4 + 2] = c; p[i * 4 + 3] = d; };
+    set(0, vp[3] + vp[0], vp[7] + vp[4], vp[11] + vp[8], vp[15] + vp[12]);
+    set(1, vp[3] - vp[0], vp[7] - vp[4], vp[11] - vp[8], vp[15] - vp[12]);
+    set(2, vp[3] + vp[1], vp[7] + vp[5], vp[11] + vp[9], vp[15] + vp[13]);
+    set(3, vp[3] - vp[1], vp[7] - vp[5], vp[11] - vp[9], vp[15] - vp[13]);
+    set(4, vp[3] + vp[2], vp[7] + vp[6], vp[11] + vp[10], vp[15] + vp[14]);
+    set(5, vp[3] - vp[2], vp[7] - vp[6], vp[11] - vp[10], vp[15] - vp[14]);
+  }
+
+  sphereVisible(cx, cy, cz, r) {
+    const p = this._planes;
+    for (let i = 0; i < 6; i++) {
+      const j = i * 4;
+      if (p[j] * cx + p[j + 1] * cy + p[j + 2] * cz + p[j + 3] < -r) return false;
+    }
+    return true;
   }
 
   setSun(dir) { this.sunDir = v3.norm(dir); }
 
-  applyMaterial(mat) {
+  applyMaterial(prog, mat) {
     const gl = this.gl;
-    const u = this.worldProg.u;
+    const u = prog.u;
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, mat.tex);
     gl.uniform1i(u.uTex, 1);
@@ -1801,9 +1988,13 @@ class Engine {
     gl.useProgram(this.depthProg.p);
     gl.uniformMatrix4fv(this.depthProg.u.uLightVP, false, lvp);
     gl.uniformMatrix4fv(this.depthProg.u.uModel, false, IDENT);
-    for (const mat of this.materials) {
-      gl.bindVertexArray(mat.vao.vao);
-      gl.drawArrays(gl.TRIANGLES, 0, mat.vao.count);
+    const cx = c[0], cz = c[2];
+    for (const it of this.items) {
+      if (!it.castShadow) continue;
+      const dx = it.center[0] - cx, dz = it.center[2] - cz;
+      if (dx * dx + dz * dz > (R + it.radius) * (R + it.radius)) continue;
+      gl.bindVertexArray(it.vao.vao);
+      gl.drawArrays(gl.TRIANGLES, 0, it.vao.count);
     }
     for (const k of karts) {
       gl.uniformMatrix4fv(this.depthProg.u.uModel, false, k.model);
@@ -1826,9 +2017,9 @@ class Engine {
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   }
 
-  setWorldUniforms(camera, env) {
+  setWorldUniforms(prog, camera, env) {
     const gl = this.gl;
-    const u = this.worldProg.u;
+    const u = prog.u;
     gl.uniformMatrix4fv(u.uVP, false, camera.vp);
     gl.uniformMatrix4fv(u.uLightVP, false, this.lightVP || IDENT);
     gl.uniformMatrix4fv(u.uModel, false, IDENT);
@@ -1849,7 +2040,8 @@ class Engine {
 
   drawSky(camera, sunDir, sunCol, time) {
     const gl = this.gl;
-    gl.disable(gl.DEPTH_TEST);
+    // drawn last: the depth test rejects every pixel the world already covers
+    gl.depthFunc(gl.LEQUAL);
     gl.depthMask(false);
     gl.useProgram(this.skyProg.p);
     const u = this.skyProg.u;
@@ -1864,18 +2056,42 @@ class Engine {
     gl.bindVertexArray(this.quadVao);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
     gl.depthMask(true);
-    gl.enable(gl.DEPTH_TEST);
   }
 
   drawWorld(camera, env) {
     const gl = this.gl;
-    gl.useProgram(this.worldProg.p);
-    this.setWorldUniforms(camera, env);
-    for (const mat of this.materials) {
-      this.applyMaterial(mat);
-      gl.bindVertexArray(mat.vao.vao);
-      gl.drawArrays(gl.TRIANGLES, 0, mat.vao.count);
+    gl.enable(gl.CULL_FACE);
+    gl.cullFace(gl.BACK);
+    this.setFrustum(camera.vp);
+    const cp = camera.pos;
+    const list = this._list;
+    let n = 0;
+    for (const it of this.items) {
+      const dx = it.center[0] - cp[0], dy = it.center[1] - cp[1], dz = it.center[2] - cp[2];
+      const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      it.dist = dist;
+      const reach = dist - it.radius;
+      if (it.minDist && dist < it.minDist) continue;
+      if (it.maxDist && reach > it.maxDist) continue;
+      if (!this.sphereVisible(it.center[0], it.center[1], it.center[2], it.radius)) continue;
+      list[n++] = it;
     }
+    // near-to-far within an order band so the depth test kills hidden pixels early
+    const view = list.slice(0, n);
+    view.sort((a, b) => (a.order - b.order) || (a.dist - b.dist));
+    let prog = null, face = null;
+    for (const it of view) {
+      const p = it.far ? this.worldFarProg : this.worldProg;
+      if (p !== prog) { prog = p; gl.useProgram(p.p); this.setWorldUniforms(p, camera, env); }
+      const f = it.flip ? gl.CW : gl.CCW;
+      if (f !== face) { face = f; gl.frontFace(f); }
+      this.applyMaterial(p, it.mat);
+      gl.bindVertexArray(it.vao.vao);
+      gl.drawArrays(gl.TRIANGLES, 0, it.vao.count);
+    }
+    gl.frontFace(gl.CCW);
+    this.drawCount = n;
+    gl.disable(gl.CULL_FACE);
   }
 
   drawKarts(karts, camera, env) {
@@ -1883,13 +2099,13 @@ class Engine {
     const u = this.worldProg.u;
     gl.useProgram(this.worldProg.p);
     gl.uniformMatrix4fv(u.uModel, false, IDENT);
-    this.applyMaterial({ tex: this.tex.paint, normalScale: 0.04, gloss: 0.70, reflect: 0.07, texTint: 0.35, amb: 1.85 });
+    this.applyMaterial(this.worldProg, { tex: this.tex.paint, normalScale: 0.04, gloss: 0.70, reflect: 0.07, texTint: 0.35, amb: 1.85 });
     for (const k of karts) {
       gl.uniformMatrix4fv(u.uModel, false, k.model);
       gl.bindVertexArray(k.bodyVAO);
       gl.drawArrays(gl.TRIANGLES, 0, k.bodyCount);
     }
-    this.applyMaterial({ tex: this.tex.rubber, normalScale: 0.18, gloss: 0.14, reflect: 0.03, texTint: 0.7, amb: 1.45 });
+    this.applyMaterial(this.worldProg, { tex: this.tex.rubber, normalScale: 0.18, gloss: 0.14, reflect: 0.03, texTint: 0.7, amb: 1.45 });
     for (const k of karts) {
       for (const w of k.wheels) {
         gl.uniformMatrix4fv(u.uModel, false, w.m);
@@ -2119,15 +2335,30 @@ class Game {
     this.plan = planProps(this.tr);
     const rm = buildRoadMeshes(this.tr);
     const terrain = buildTerrain(this.tr, this.plan);
-    const props = buildPropsMesh(this.tr, this.plan);
-    this.engine.buildWorld([
-      { mesh: terrain, tex: this.engine.tex.sand, normalScale: 0.9, gloss: 0.05, reflect: 0.0, texTint: 1 },
-      { mesh: rm.road, tex: this.engine.tex.track, normalScale: 0.30, gloss: 0.18, reflect: 0.03, texTint: 1 },
-      { mesh: rm.kerb, tex: this.engine.tex.kerb, normalScale: 1.2, gloss: 0.35, reflect: 0.03, texTint: 1 },
-      { mesh: rm.paint, tex: this.engine.tex.paint, normalScale: 0.4, gloss: 0.30, reflect: 0.03, texTint: 1 },
-      { mesh: props.props, tex: this.engine.tex.paint, normalScale: 0.0, gloss: 0.16, reflect: 0.02, texTint: 0.55 },
-      { mesh: props.cloth, tex: this.engine.tex.cloth, normalScale: 0.0, gloss: 0.05, reflect: 0.0, texTint: 0.3 }
-    ]);
+    const props = buildPropsChunks(this.tr, this.plan);
+    const TX = this.engine.tex;
+    const PROP_MAT = { tex: TX.paint, normalScale: 0.0, gloss: 0.16, reflect: 0.02, texTint: 0.55 };
+    const CLOTH_MAT = { tex: TX.cloth, normalScale: 0.0, gloss: 0.05, reflect: 0.0, texTint: 0.3 };
+    const items = [
+      // road surface first: it sits on top of the terrain, so shading it first
+      // lets the depth test throw away the ground hidden underneath it
+      { mesh: rm.road, tex: TX.track, normalScale: 0.30, gloss: 0.18, reflect: 0.03, texTint: 1, order: 0, castShadow: false, flip: true },
+      { mesh: rm.kerb, tex: TX.kerb, normalScale: 1.2, gloss: 0.35, reflect: 0.03, texTint: 1, order: 0, castShadow: false, flip: true },
+      { mesh: rm.paint, tex: TX.paint, normalScale: 0.4, gloss: 0.30, reflect: 0.03, texTint: 1, order: 0, castShadow: false, flip: true },
+      { mesh: terrain, tex: TX.sand, normalScale: 0.9, gloss: 0.05, reflect: 0.0, texTint: 1, order: 4, castShadow: false }
+    ];
+    for (const c of props.chunks) {
+      if (c.b[0] > c.b[3]) continue;
+      const cx = (c.b[0] + c.b[3]) * 0.5, cy = (c.b[1] + c.b[4]) * 0.5, cz = (c.b[2] + c.b[5]) * 0.5;
+      const r = 0.5 * Math.hypot(c.b[3] - c.b[0], c.b[4] - c.b[1], c.b[5] - c.b[2]) + 1;
+      items.push({ ...PROP_MAT, mesh: c.near, order: 1, castShadow: true, center: [cx, cy, cz], radius: r, maxDist: 190 });
+      items.push({ ...CLOTH_MAT, mesh: c.cloth, order: 1, castShadow: false, center: [cx, cy, cz], radius: r, maxDist: 190 });
+      items.push({ ...CLOTH_MAT, mesh: c.cloth, order: 2, castShadow: false, center: [cx, cy, cz], radius: r, minDist: 190, far: true });
+      items.push({ ...PROP_MAT, mesh: c.far, order: 2, castShadow: false, center: [cx, cy, cz], radius: r, minDist: 190, far: true });
+    }
+    items.push({ ...PROP_MAT, mesh: props.gantry, order: 1, castShadow: true, center: props.gantryCenter, radius: props.gantryR });
+    items.push({ ...PROP_MAT, mesh: buildDistantMesh(), order: 3, castShadow: false, far: true, center: [0, 0, 0], radius: 1100 });
+    this.engine.buildWorld(items);
 
     const pm = buildKartMesh([0.88, 0.20, 0.16], [0.95, 0.95, 0.92], [0.16, 0.17, 0.22]);
     const am = buildKartMesh([0.16, 0.42, 0.80], [0.98, 0.80, 0.20], [0.14, 0.15, 0.18]);
@@ -2645,8 +2876,8 @@ class Game {
     const gl = e.gl;
     e.renderWorldShadow(this.cam, [this.playerKartData(), this.aiKartData()]);
     e.beginScene();
-    e.drawSky(this.cam, SUN_DIR, [2.4, 1.65, 1.05], this.time);
     e.drawWorld(this.cam, { ...ENV, time: this.time });
+    e.drawSky(this.cam, SUN_DIR, [2.4, 1.65, 1.05], this.time);
     e.drawSkids(this.skids, this.cam);
     e.drawBlobs(this.contactBlobs(), this.cam);
     e.drawKarts([this.playerKartData(), this.aiKartData()], this.cam, ENV);
@@ -2937,8 +3168,8 @@ function boot() {
   // ---- quality presets, remembered between visits ----
   const PRESETS = {
     high:   { scale: 1.0,  shadow: 1536, bloom: true },
-    medium: { scale: 0.78, shadow: 1024, bloom: true },
-    low:    { scale: 0.58, shadow: 768,  bloom: false }
+    medium: { scale: 0.65, shadow: 1024, bloom: true },
+    low:    { scale: 0.50, shadow: 768,  bloom: false }
   };
   // MEDIUM is the first-visit default: FULL is the look ceiling, not the safe setting.
   let qKey = 'medium';
