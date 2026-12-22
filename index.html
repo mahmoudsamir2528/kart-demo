@@ -2343,19 +2343,19 @@ class Game {
       { mesh: rm.road, tex: TX.track, normalScale: 0.30, gloss: 0.18, reflect: 0.03, texTint: 1, order: 0, castShadow: false, flip: true },
       { mesh: rm.kerb, tex: TX.kerb, normalScale: 1.2, gloss: 0.35, reflect: 0.03, texTint: 1, order: 0, castShadow: false, flip: true },
       { mesh: rm.paint, tex: TX.paint, normalScale: 0.4, gloss: 0.30, reflect: 0.03, texTint: 1, order: 0, castShadow: false, flip: true },
-      { mesh: terrain, tex: TX.sand, normalScale: 0.9, gloss: 0.05, reflect: 0.0, texTint: 1, order: 4, castShadow: false }
+      { mesh: terrain, tex: TX.sand, normalScale: 0.9, gloss: 0.05, reflect: 0.0, texTint: 1, order: 1, castShadow: false }
     ];
     for (const c of props.chunks) {
       if (c.b[0] > c.b[3]) continue;
       const cx = (c.b[0] + c.b[3]) * 0.5, cy = (c.b[1] + c.b[4]) * 0.5, cz = (c.b[2] + c.b[5]) * 0.5;
       const r = 0.5 * Math.hypot(c.b[3] - c.b[0], c.b[4] - c.b[1], c.b[5] - c.b[2]) + 1;
-      items.push({ ...PROP_MAT, mesh: c.near, order: 1, castShadow: true, center: [cx, cy, cz], radius: r, maxDist: 190 });
-      items.push({ ...CLOTH_MAT, mesh: c.cloth, order: 1, castShadow: false, center: [cx, cy, cz], radius: r, maxDist: 190 });
-      items.push({ ...CLOTH_MAT, mesh: c.cloth, order: 2, castShadow: false, center: [cx, cy, cz], radius: r, minDist: 190, far: true });
-      items.push({ ...PROP_MAT, mesh: c.far, order: 2, castShadow: false, center: [cx, cy, cz], radius: r, minDist: 190, far: true });
+      items.push({ ...PROP_MAT, mesh: c.near, order: 2, castShadow: true, center: [cx, cy, cz], radius: r, maxDist: 190 });
+      items.push({ ...CLOTH_MAT, mesh: c.cloth, order: 2, castShadow: false, center: [cx, cy, cz], radius: r, maxDist: 190 });
+      items.push({ ...CLOTH_MAT, mesh: c.cloth, order: 3, castShadow: false, center: [cx, cy, cz], radius: r, minDist: 190, far: true });
+      items.push({ ...PROP_MAT, mesh: c.far, order: 3, castShadow: false, center: [cx, cy, cz], radius: r, minDist: 190, far: true });
     }
-    items.push({ ...PROP_MAT, mesh: props.gantry, order: 1, castShadow: true, center: props.gantryCenter, radius: props.gantryR });
-    items.push({ ...PROP_MAT, mesh: buildDistantMesh(), order: 3, castShadow: false, far: true, center: [0, 0, 0], radius: 1100 });
+    items.push({ ...PROP_MAT, mesh: props.gantry, order: 2, castShadow: true, center: props.gantryCenter, radius: props.gantryR });
+    items.push({ ...PROP_MAT, mesh: buildDistantMesh(), order: 4, castShadow: false, far: true, center: [0, 0, 0], radius: 1100 });
     this.engine.buildWorld(items);
 
     const pm = buildKartMesh([0.88, 0.20, 0.16], [0.95, 0.95, 0.92], [0.16, 0.17, 0.22]);
@@ -3175,7 +3175,7 @@ function boot() {
   if (!PRESETS[qKey]) qKey = 'medium';
   window.__QUALITY = PRESETS[qKey];
   window.__QUALITY_NAME = qKey;
-  window.__BUILD = 'v3-perf1';
+  window.__BUILD = 'v3-perf2';
 
   let game;
   try {
