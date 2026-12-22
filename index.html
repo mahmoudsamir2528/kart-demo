@@ -1447,13 +1447,11 @@ float shadowFactor(){
     vec2(-0.38277543,0.27676845), vec2(0.97484398,0.75648379),
     vec2(0.44323325,-0.97511554)
   );
-  float radius = uShadowTexel * 2.5;
+  float radius = uShadowTexel * 3.0;
   float s = texture(uShadow, vec3(p.xy, p.z - bias)) * 2.0;
-  for (int i = 0; i < 2; i++) {
-    s += texture(uShadow, vec3(p.xy + k[i] * radius, p.z - bias));
-    s += texture(uShadow, vec3(p.xy - k[i] * radius, p.z - bias));
-  }
-  return s / 6.0;
+  s += texture(uShadow, vec3(p.xy + k[0] * radius, p.z - bias));
+  s += texture(uShadow, vec3(p.xy - k[0] * radius, p.z - bias));
+  return s / 4.0;
 }
 
 void main(){
@@ -1465,7 +1463,7 @@ void main(){
   vec3 V = normalize(uCamPos - vW);
   vec3 N = N0;
   if (uNormalScale > 0.002) {
-    float fade = 1.0 - smoothstep(38.0, 95.0, dist);
+    float fade = 1.0 - smoothstep(12.0, 30.0, dist);
     if (fade > 0.02) {
       vec3 dpdx = dFdx(vW), dpdy = dFdy(vW);
       N = bumpNormal(N0, vUv, dpdx, dpdy, uNormalScale * fade);
@@ -3168,7 +3166,7 @@ function boot() {
   // ---- quality presets, remembered between visits ----
   const PRESETS = {
     high:   { scale: 1.0,  shadow: 1536, bloom: true },
-    medium: { scale: 0.65, shadow: 1024, bloom: true },
+    medium: { scale: 0.65, shadow: 768,  bloom: true },
     low:    { scale: 0.50, shadow: 768,  bloom: false }
   };
   // MEDIUM is the first-visit default: FULL is the look ceiling, not the safe setting.
@@ -3177,7 +3175,7 @@ function boot() {
   if (!PRESETS[qKey]) qKey = 'medium';
   window.__QUALITY = PRESETS[qKey];
   window.__QUALITY_NAME = qKey;
-  window.__BUILD = 'v2.3-lod';
+  window.__BUILD = 'v3-perf1';
 
   let game;
   try {
